@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="frontend/public/sensei-logo.png" alt="Sensei Bot Logo" width="140" />
+</p>
+
 # Sensei Bot
 
 **Enterprise-Grade Stateful Conversational AI Platform & LLM Optimization Harness**

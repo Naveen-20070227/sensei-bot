@@ -50,7 +50,7 @@ export const WelcomeView: React.FC<WelcomeViewProps> = ({
         className="w-full max-w-2xl text-center"
       >
         <div className="inline-flex justify-center mb-5">
-          <SenseiLogo size={56} showWordmark={false} />
+          <SenseiLogo size={84} showWordmark={false} />
         </div>
 
         <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-[#F3F5F2]">

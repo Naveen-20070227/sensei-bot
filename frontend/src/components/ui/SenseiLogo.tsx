@@ -16,13 +16,13 @@ export const SenseiLogo: React.FC<SenseiLogoProps> = ({
   return (
     <div className={`inline-flex items-center gap-2.5 select-none ${className}`}>
       <div
-        className="relative flex items-center justify-center rounded-xl bg-[#090B0A] border border-white/[0.12] overflow-hidden shadow-soft shrink-0"
+        className="relative flex items-center justify-center rounded-full overflow-hidden shadow-soft shrink-0"
         style={{ width: size, height: size }}
       >
         <img
           src="/sensei-logo.png"
           alt="Sensei Bot logo"
-          className="w-full h-full object-cover scale-125"
+          className="w-full h-full object-contain rounded-full"
         />
       </div>
       {showWordmark && (
