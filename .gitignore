@@ -9,6 +9,11 @@
 *.pem
 *.key
 
+# Evaluation & testing suites (excluded from main source repository)
+evaluation/
+backend/tests/
+frontend/tests/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -39,7 +44,6 @@ htmlcov/
 *.sqlite3-shm
 backend/uploads/
 backend/snapshots/
-evaluation/reports/*.json
 
 # Node & frontend
 node_modules/

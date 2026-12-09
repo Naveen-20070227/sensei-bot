@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, get_provider
+from app.api.deps import get_app_settings, get_current_user, get_db, get_provider
 from app.conversation.service import ConversationService, get_active_strategy
+from app.core.config import Settings
 from app.llm.provider import LLMProvider
 from app.models.models import ConversationSummary, User
 from app.schemas import (
@@ -116,8 +117,9 @@ def delete_conversation(
     conversation_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
 ) -> None:
-    ConversationService.delete_conversation(db, current_user.id, conversation_id)
+    ConversationService.delete_conversation(db, settings, current_user.id, conversation_id)
 
 
 @router.post("/{conversation_id}/branches/activate", response_model=List[MessageResponse])

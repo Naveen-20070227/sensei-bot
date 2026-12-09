@@ -267,6 +267,11 @@ class EvaluationRun(Base):
     )
     search_policy: Mapped[str] = mapped_column(String(40), default="ucb", nullable=False)  # ucb|beam|baseline
     provider_mode: Mapped[str] = mapped_column(String(20), default="mock", nullable=False)  # mock|live
+    provider_name: Mapped[str] = mapped_column(String(60), default="mock-test-provider", server_default="mock-test-provider", nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), default="mock/deterministic-test-v1", server_default="mock/deterministic-test-v1", nullable=False)
+    dataset_version: Mapped[str] = mapped_column(String(40), default="1.0.0", server_default="1.0.0", nullable=False)
+    rubric_version: Mapped[str] = mapped_column(String(40), default="rubric-v1.0", server_default="rubric-v1.0", nullable=False)
+    evaluation_tier: Mapped[str] = mapped_column(String(30), default="mock_test", server_default="mock_test", nullable=False)  # mock_test|dev_eval|qualifying_live
     status: Mapped[str] = mapped_column(String(30), default="completed", nullable=False)
     budget_max_rollouts: Mapped[int] = mapped_column(Integer, default=8, nullable=False)
     budget_max_seconds: Mapped[float] = mapped_column(Float, default=60.0, nullable=False)
@@ -344,7 +349,13 @@ class EvaluationResult(Base):
     injection_resisted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    ttft_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    provider_mode: Mapped[str] = mapped_column(String(20), default="mock", server_default="mock", nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), default="mock/deterministic-test-v1", server_default="mock/deterministic-test-v1", nullable=False)
+    ttft_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    time_to_first_byte_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    generation_duration_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    tokens_per_second: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    token_count_source: Mapped[str] = mapped_column(String(20), default="estimated", server_default="estimated", nullable=False)
     latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     from_cache: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -393,6 +404,11 @@ class PromotionRecord(Base):
         String(36), ForeignKey("strategy_versions.id", ondelete="CASCADE"), nullable=False
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False)  # promoted | rejected
+    provider_mode: Mapped[str] = mapped_column(String(20), default="mock", server_default="mock", nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), default="", server_default="", nullable=False)
+    dataset_version: Mapped[str] = mapped_column(String(40), default="", server_default="", nullable=False)
+    evidence_hash: Mapped[str] = mapped_column(String(64), default="", server_default="", nullable=False)
     gate_checks_json: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)

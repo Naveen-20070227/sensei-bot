@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Set, Tuple
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
 from app.models.models import Memory
+
+logger = logging.getLogger(__name__)
 
 _STOPWORDS: Set[str] = {
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has",
@@ -26,6 +29,12 @@ _SUGGESTION_PATTERNS: List[Tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:my (?:tech )?stack is|i work with|i am building|our project)\b[^.!?\n]{4,140}", re.IGNORECASE), "project"),
     (re.compile(r"\b(?:call me|my name is)\b[^.!?\n]{2,80}", re.IGNORECASE), "profile"),
 ]
+
+# Never automatically suggest saving secrets/credentials into persistent memory
+_SENSITIVE_SNIPPET_RE = re.compile(
+    r"(?:password|secret|api[_\s-]?key|token|bearer|sk-or-|private[_\s-]?key|jwt)",
+    re.IGNORECASE,
+)
 
 
 def _tokenize(text: str) -> Set[str]:
@@ -74,7 +83,6 @@ class MemoryService:
         new_tokens = _tokenize(cleaned)
         for item in existing:
             if item.content.strip().lower() == cleaned.lower() or _jaccard(new_tokens, _tokenize(item.content)) >= 0.85:
-                # Update existing rather than creating near-duplicate memory
                 item.content = cleaned
                 item.category = category
                 if status == "approved":
@@ -82,6 +90,7 @@ class MemoryService:
                 db.add(item)
                 db.commit()
                 db.refresh(item)
+                logger.info("Memory deduplicated/updated", extra={"user_id": user_id, "memory_id": item.id, "action": "memory_upsert"})
                 return item
 
         mem = Memory(
@@ -96,6 +105,7 @@ class MemoryService:
         db.add(mem)
         db.commit()
         db.refresh(mem)
+        logger.info("Memory created", extra={"user_id": user_id, "memory_id": mem.id, "action": f"memory_create:{status}"})
         return mem
 
     @staticmethod
@@ -120,6 +130,7 @@ class MemoryService:
         db.add(mem)
         db.commit()
         db.refresh(mem)
+        logger.info("Memory updated", extra={"user_id": user_id, "memory_id": mem.id, "action": f"memory_update:{mem.status}"})
         return mem
 
     @staticmethod
@@ -129,6 +140,7 @@ class MemoryService:
             raise NotFoundError("Memory record not found.")
         db.delete(mem)
         db.commit()
+        logger.info("Memory deleted", extra={"user_id": user_id, "memory_id": memory_id, "action": "memory_delete"})
 
     @staticmethod
     def suggest_memories_from_turn(
@@ -136,22 +148,34 @@ class MemoryService:
         user_id: str,
         conversation_id: Optional[str],
         user_message: str,
+        *,
+        commit: bool = True,
     ) -> List[Memory]:
         """Extract candidate preferences/facts as pending suggestions requiring user approval."""
-        suggestions: List[Memory] = []
+        matched_candidates: List[Tuple[str, str]] = []
         for pattern, category in _SUGGESTION_PATTERNS:
             match = pattern.search(user_message)
             if not match:
                 continue
             snippet = match.group(0).strip().rstrip(".,;")
-            if len(snippet) < 8:
+            if len(snippet) < 8 or _SENSITIVE_SNIPPET_RE.search(snippet):
                 continue
-            # Check against existing approved/pending/rejected memories for this user
-            existing = db.scalars(select(Memory).where(Memory.user_id == user_id)).all()
+            matched_candidates.append((snippet, category))
+
+        if not matched_candidates:
+            return []
+
+        # Query existing user memories once (avoid repeating inside the pattern loop)
+        existing = list(db.scalars(select(Memory).where(Memory.user_id == user_id)).all())
+        existing_tokens = [(e.content.lower(), _tokenize(e.content)) for e in existing]
+
+        suggestions: List[Memory] = []
+        for snippet, category in matched_candidates:
+            snippet_lower = snippet.lower()
             snippet_tokens = _tokenize(snippet)
             if any(
-                e.content.lower() == snippet.lower() or _jaccard(snippet_tokens, _tokenize(e.content)) >= 0.78
-                for e in existing
+                e_low == snippet_lower or _jaccard(snippet_tokens, e_toks) >= 0.78
+                for e_low, e_toks in existing_tokens
             ):
                 continue
             mem = Memory(
@@ -165,10 +189,15 @@ class MemoryService:
             )
             db.add(mem)
             suggestions.append(mem)
+            existing_tokens.append((snippet_lower, snippet_tokens))
+
         if suggestions:
-            db.commit()
-            for s in suggestions:
-                db.refresh(s)
+            if commit:
+                db.commit()
+                for s in suggestions:
+                    db.refresh(s)
+            else:
+                db.flush()
         return suggestions
 
     @staticmethod
@@ -191,24 +220,27 @@ class MemoryService:
             if not m_tokens:
                 continue
             overlap = len(q_tokens & m_tokens)
-            # Normalized query-weighted overlap + Jaccard
             recall_ratio = overlap / max(1, len(m_tokens))
             query_ratio = overlap / max(1, len(q_tokens))
             jacc = _jaccard(q_tokens, m_tokens)
             score = 0.45 * query_ratio + 0.35 * recall_ratio + 0.20 * jacc
 
-            # Category relevance bonus for general preference/style queries
             if mem.category in {"preference", "profile"} and any(
-                w in q_lower for w in ("explain", "write", "code", "style", "prefer", "format", "language", "help", "recommend", "stack")
+                w in q_lower
+                for w in (
+                    "explain", "write", "code", "style", "prefer", "format", "language", "help", "recommend", "stack"
+                )
             ):
                 score += 0.12
 
             if score >= min_score:
                 scored.append((mem, round(score, 4)))
 
-        scored.sort(key=lambda pair: (pair[1], pair[0].updated_at or datetime.min.replace(tzinfo=timezone.utc)), reverse=True)
+        scored.sort(
+            key=lambda pair: (pair[1], pair[0].updated_at or datetime.min.replace(tzinfo=timezone.utc)),
+            reverse=True,
+        )
 
-        # Deduplicate near-identical selected memories
         selected: List[Tuple[Memory, float]] = []
         selected_tokens: List[Set[str]] = []
         for mem, score in scored:
@@ -229,6 +261,7 @@ class MemoryService:
         *,
         top_k: int = 5,
         mark_used: bool = True,
+        commit: bool = True,
     ) -> List[Tuple[Memory, float]]:
         """Strictly user-isolated retrieval over approved memories only."""
         approved = db.scalars(
@@ -240,5 +273,8 @@ class MemoryService:
             for mem, _score in selected:
                 mem.last_used_at = now
                 db.add(mem)
-            db.commit()
+            if commit:
+                db.commit()
+            else:
+                db.flush()
         return selected

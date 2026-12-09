@@ -15,6 +15,7 @@ class LLMCapabilities:
     supports_images: bool
     supports_streaming: bool
     is_mock: bool = False
+    vision_verified: bool = False
     input_cost_per_1m: float = 0.0
     output_cost_per_1m: float = 0.0
 
@@ -25,11 +26,20 @@ class LLMResult:
     model_id: str
     input_tokens: int
     output_tokens: int
-    ttft_ms: float
+    ttft_ms: Optional[float]
     latency_ms: float
-    estimated_cost_usd: float
+    estimated_cost_usd: float = 0.0
     is_mock: bool = False
     raw_usage: Dict[str, Any] = field(default_factory=dict)
+    request_latency_ms: Optional[float] = None
+    time_to_first_byte_ms: Optional[float] = None
+    generation_duration_ms: Optional[float] = None
+    tokens_per_second: Optional[float] = None
+    token_count_source: str = "estimated"  # "provider_usage" | "estimated"
+
+    def __post_init__(self) -> None:
+        if self.request_latency_ms is None:
+            self.request_latency_ms = self.latency_ms
 
 
 @dataclass

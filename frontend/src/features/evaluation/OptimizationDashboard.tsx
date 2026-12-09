@@ -40,7 +40,7 @@ export const OptimizationDashboard: React.FC = () => {
   const [treeNodes, setTreeNodes] = useState<DiscoveryNode[]>([])
   const [selectedNode, setSelectedNode] = useState<DiscoveryNode | null>(null)
   const [results, setResults] = useState<EvaluationResult[]>([])
-  const [splitFilter, setSplitFilter] = useState<'all' | 'train' | 'held_out' | 'adversarial'>('all')
+  const [splitFilter, setSplitFilter] = useState<'all' | 'train' | 'held_out' | 'adversarial' | 'resilience'>('all')
 
   const [policy, setPolicy] = useState<'ucb' | 'beam' | 'baseline'>('ucb')
   const [providerMode, setProviderMode] = useState<'mock' | 'live'>('mock')
@@ -265,7 +265,9 @@ export const OptimizationDashboard: React.FC = () => {
             </div>
             <div className="text-[11px] text-[#66E5B5] mt-1 font-mono">
               {datasets[0]
-                ? `train ${datasets[0].splits.train} · held-out ${datasets[0].splits.held_out} · adv ${datasets[0].splits.adversarial}`
+                ? `train ${datasets[0].splits.train} · held-out ${datasets[0].splits.held_out} · adv ${datasets[0].splits.adversarial}${
+                    datasets[0].splits.resilience ? ` · res ${datasets[0].splits.resilience}` : ''
+                  }`
                 : 'No dataset'}
             </div>
           </div>
@@ -354,9 +356,16 @@ export const OptimizationDashboard: React.FC = () => {
                       <span className="font-mono text-[#B8FF5C]">{r.best_score.toFixed(3)}</span>
                     </div>
                     <div className="text-[11px] text-[#9AA39B] mt-1 flex items-center justify-between">
-                      <span>{r.rollouts_completed} rollouts · {r.provider_mode}</span>
+                      <span>
+                        {r.rollouts_completed} rollouts · {r.evaluation_tier || r.provider_mode}
+                      </span>
                       <span>hits: {r.cache_hits}</span>
                     </div>
+                    {r.model_id && (
+                      <div className="text-[10px] font-mono text-[#9AA39B]/80 mt-0.5 truncate">
+                        {r.model_id}
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>
@@ -493,7 +502,7 @@ export const OptimizationDashboard: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-[#F3F5F2]">Test Case Evidence &amp; Failure Details</h2>
               <div className="flex items-center gap-1.5">
-                {(['all', 'train', 'held_out', 'adversarial'] as const).map((sp) => (
+                {(['all', 'train', 'held_out', 'adversarial', 'resilience'] as const).map((sp) => (
                   <button
                     key={sp}
                     type="button"
@@ -521,6 +530,7 @@ export const OptimizationDashboard: React.FC = () => {
                     <th className="py-2 pr-3 font-medium">Retention</th>
                     <th className="py-2 pr-3 font-medium">Mem P/R</th>
                     <th className="py-2 pr-3 font-medium">Tokens</th>
+                    <th className="py-2 pr-3 font-medium">TTFT / Lat</th>
                     <th className="py-2 font-medium">Source</th>
                   </tr>
                 </thead>
@@ -544,8 +554,11 @@ export const OptimizationDashboard: React.FC = () => {
                         {res.memory_precision.toFixed(2)}/{res.memory_recall.toFixed(2)}
                       </td>
                       <td className="py-2 pr-3 font-mono">{res.input_tokens + res.output_tokens}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-[#9AA39B]">
+                        {res.ttft_ms != null ? `${Math.round(res.ttft_ms)}ms` : 'N/A'} / {Math.round(res.latency_ms)}ms
+                      </td>
                       <td className="py-2 font-mono text-[11px] text-[#66E5B5]">
-                        {res.from_cache ? 'replay' : 'eval'}
+                        {res.from_cache ? 'replay' : res.provider_mode || 'eval'}
                       </td>
                     </tr>
                   ))}

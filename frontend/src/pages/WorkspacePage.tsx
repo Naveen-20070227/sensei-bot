@@ -552,6 +552,7 @@ export const WorkspacePage: React.FC = () => {
               uploadingFile={uploadingFile}
               onUploadFile={handleUploadFile}
               onRemoveAttachment={(id) => void handleRemoveAttachment(id)}
+              supportsImages={Boolean(health?.supports_images && health?.vision_verified)}
             />
           </>
         )}

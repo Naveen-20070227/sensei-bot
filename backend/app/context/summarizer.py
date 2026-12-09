@@ -56,6 +56,7 @@ def get_or_update_conversation_summary(
     older_messages: Sequence[Message],
     style: str = "structured_facts",
     max_summary_tokens: int = 450,
+    commit: bool = True,
 ) -> Optional[ConversationSummary]:
     """Return a valid ConversationSummary for older messages, regenerating only when needed."""
     if not older_messages:
@@ -99,6 +100,9 @@ def get_or_update_conversation_summary(
         existing.token_count = toks
 
     db.add(existing)
-    db.commit()
-    db.refresh(existing)
+    if commit:
+        db.commit()
+        db.refresh(existing)
+    else:
+        db.flush()
     return existing

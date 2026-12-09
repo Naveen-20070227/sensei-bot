@@ -51,3 +51,13 @@ class ProviderError(AppError):
 class RateLimitError(AppError):
     def __init__(self, message: str = "Too many requests. Please wait and try again.") -> None:
         super().__init__(message, status_code=429, code="rate_limit_exceeded")
+
+
+class PayloadTooLargeError(AppError):
+    def __init__(self, message: str = "Uploaded payload exceeds maximum allowed size.") -> None:
+        super().__init__(message, status_code=413, code="payload_too_large")
+
+
+class ServiceUnavailableError(AppError):
+    def __init__(self, message: str = "Service is temporarily unavailable.") -> None:
+        super().__init__(message, status_code=503, code="service_unavailable")

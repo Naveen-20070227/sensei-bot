@@ -12,6 +12,7 @@ interface MessageComposerProps {
   uploadingFile: boolean
   onUploadFile: (file: File) => Promise<void>
   onRemoveAttachment: (fileId: string) => void
+  supportsImages?: boolean
   disabled?: boolean
 }
 
@@ -25,6 +26,7 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
   uploadingFile,
   onUploadFile,
   onRemoveAttachment,
+  supportsImages = false,
   disabled = false,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -108,7 +110,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.docx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp"
+          accept={
+            supportsImages
+              ? '.pdf,.docx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp'
+              : '.pdf,.docx,.txt,.md,.csv,.json'
+          }
           onChange={(e) => void handleFileChange(e)}
           className="hidden"
           aria-label="Upload attachment"
@@ -121,7 +127,11 @@ export const MessageComposer: React.FC<MessageComposerProps> = ({
               onClick={() => fileInputRef.current?.click()}
               disabled={isGenerating || uploadingFile || disabled}
               className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[#9AA39B] hover:text-[#F3F5F2] hover:bg-white/[0.06] transition-colors disabled:opacity-40"
-              title="Attach PDF, DOCX, TXT, or image"
+              title={
+                supportsImages
+                  ? 'Attach PDF, DOCX, TXT, or image'
+                  : 'Attach PDF, DOCX, or TXT (images disabled on text-only model)'
+              }
               aria-label="Attach file"
             >
               {uploadingFile ? (

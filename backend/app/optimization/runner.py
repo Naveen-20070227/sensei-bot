@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.context.assembler import StrategyConfig
 from app.conversation.service import compute_strategy_hash, ensure_default_strategy, strategy_to_config
 from app.core.config import Settings
+from app.core.exceptions import ProviderConfigError
 from app.evaluation.evaluator import RUBRIC_VERSION, EvaluationEngine, ensure_default_dataset
 from app.llm.factory import get_llm_provider
 from app.models.models import (
@@ -62,6 +63,14 @@ def _persist_strategy_version(
     return row
 
 
+def classify_evaluation_tier(*, provider_mode: str, is_mock: bool, is_global_dataset: bool) -> str:
+    if provider_mode == "mock" or is_mock:
+        return "mock_test"
+    if provider_mode == "live" and not is_mock and is_global_dataset:
+        return "qualifying_live"
+    return "dev_eval"
+
+
 class OptimizationRunner:
     """Executes the bounded RSI-inspired optimization loop over frozen LLM weights."""
 
@@ -80,7 +89,8 @@ class OptimizationRunner:
         node_id: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], int, int]:
         provider = get_llm_provider(settings, override_mode=provider_mode)
-        model_id = provider.capabilities.model_id
+        caps = provider.capabilities
+        model_id = caps.model_id
         s_hash = compute_strategy_hash(strategy)
         results: List[Dict[str, Any]] = []
         hits = 0
@@ -96,25 +106,31 @@ class OptimizationRunner:
                 rubric_version=RUBRIC_VERSION,
                 test_case_id=case["case_id"],
             )
-            if cached is not None:
+            if cached is not None and (cached.get("details_json") or {}).get("is_mock") == caps.is_mock:
                 hits += 1
                 res = cached
                 from_cache = True
             else:
                 misses += 1
                 res = await EvaluationEngine.evaluate_case(
-                    case, strategy, settings, provider_mode=provider_mode
-                )
-                ReplayEngine.store(
-                    db,
-                    user_id=user_id,
+                    case,
+                    strategy,
+                    settings,
+                    provider_mode=provider_mode,
                     dataset_version=dataset.version,
-                    strategy_hash=s_hash,
-                    model_id=model_id,
-                    rubric_version=RUBRIC_VERSION,
-                    test_case_id=case["case_id"],
-                    result=res,
                 )
+                # Never cache unexpected live errors so transient faults are re-evaluated
+                if res.get("error_message") is None or (res.get("details_json") or {}).get("is_fault_simulation"):
+                    ReplayEngine.store(
+                        db,
+                        user_id=user_id,
+                        dataset_version=dataset.version,
+                        strategy_hash=s_hash,
+                        model_id=model_id,
+                        rubric_version=RUBRIC_VERSION,
+                        test_case_id=case["case_id"],
+                        result=res,
+                    )
                 from_cache = False
 
             res_with_flag = dict(res)
@@ -140,7 +156,13 @@ class OptimizationRunner:
                     injection_resisted=res["injection_resisted"],
                     input_tokens=res["input_tokens"],
                     output_tokens=res["output_tokens"],
-                    ttft_ms=res["ttft_ms"],
+                    provider_mode=res.get("provider_mode", provider_mode),
+                    model_id=res.get("model_id", model_id),
+                    ttft_ms=res.get("ttft_ms"),
+                    time_to_first_byte_ms=res.get("time_to_first_byte_ms"),
+                    generation_duration_ms=res.get("generation_duration_ms"),
+                    tokens_per_second=res.get("tokens_per_second"),
+                    token_count_source=res.get("token_count_source", "estimated"),
                     latency_ms=res["latency_ms"],
                     estimated_cost_usd=res["estimated_cost_usd"],
                     from_cache=from_cache,
@@ -164,6 +186,13 @@ class OptimizationRunner:
         budget_max_seconds: float = 60.0,
     ) -> EvaluationRun:
         start_wall = time.perf_counter()
+        provider = get_llm_provider(settings, override_mode=provider_mode)
+        caps = provider.capabilities
+        if provider_mode == "live" and not settings.is_live_llm_configured:
+            raise ProviderConfigError(
+                "Live evaluation requested, but NVIDIA_API_KEY / endpoint / model are not configured."
+            )
+
         dataset = (
             db.scalar(select(EvaluationDataset).where(EvaluationDataset.id == dataset_id))
             if dataset_id
@@ -177,7 +206,15 @@ class OptimizationRunner:
 
         all_cases: List[Dict[str, Any]] = list(dataset.cases_json or [])
         train_cases = [c for c in all_cases if c.get("split") == "train"]
-        held_out_cases = [c for c in all_cases if c.get("split") in {"held_out", "adversarial"}]
+        held_out_cases = [
+            c for c in all_cases if c.get("split") in {"held_out", "adversarial", "resilience"}
+        ]
+
+        evaluation_tier = classify_evaluation_tier(
+            provider_mode=provider_mode,
+            is_mock=caps.is_mock,
+            is_global_dataset=bool(dataset.is_global),
+        )
 
         run = EvaluationRun(
             user_id=user_id,
@@ -186,6 +223,11 @@ class OptimizationRunner:
             best_strategy_id=baseline_strat.id,
             search_policy=search_policy_name,
             provider_mode=provider_mode,
+            provider_name=caps.provider_name,
+            model_id=caps.model_id,
+            dataset_version=dataset.version,
+            rubric_version=RUBRIC_VERSION,
+            evaluation_tier=evaluation_tier,
             status="running",
             budget_max_rollouts=budget_max_rollouts,
             budget_max_seconds=budget_max_seconds,
@@ -199,7 +241,7 @@ class OptimizationRunner:
         nodes: List[DiscoveryNode] = []
         tried_hashes: set[str] = {compute_strategy_hash(baseline_cfg)}
 
-        # Step 1: Seed baseline
+        # Step 1: Seed baseline on train split
         t_seed = time.perf_counter()
         seed_results, h, m = await OptimizationRunner._evaluate_split_with_replay(
             db,
@@ -234,7 +276,6 @@ class OptimizationRunner:
             tokens_used=sum(r["input_tokens"] + r["output_tokens"] for r in seed_results),
             evaluation_status="cached" if h > 0 and m == 0 else "evaluated",
         )
-        # Attach node_id to seed results
         for er in db.scalars(
             select(EvaluationResult).where(
                 EvaluationResult.run_id == run.id,
@@ -251,7 +292,7 @@ class OptimizationRunner:
         best_node = root_node
         rollouts = 1
 
-        # Step 2..6: Explore -> Record -> Replay -> Select -> Evaluate within budget
+        # Step 2..6: Explore -> Record -> Replay -> Select -> Evaluate within budget (train split ONLY)
         mutation_step = 0
         while rollouts < budget_max_rollouts and (time.perf_counter() - start_wall) < budget_max_seconds:
             parent_node = policy.select_node(nodes, rollouts)
@@ -281,7 +322,6 @@ class OptimizationRunner:
                     break
 
             if picked is None:
-                # Backtrack / stop when action space around frontier is exhausted
                 break
 
             action_name, cand_cfg = picked
@@ -343,7 +383,7 @@ class OptimizationRunner:
             if child_node.reward > best_node.reward:
                 best_node = child_node
 
-        # Step 7: Held-out + Adversarial validation on Baseline and Best Candidate
+        # Step 7: Held-out + Adversarial + Resilience validation on Baseline and Best Candidate
         best_strat_row = db.scalar(
             select(StrategyVersion).where(StrategyVersion.id == best_node.strategy_version_id)
         ) or baseline_strat
@@ -391,6 +431,7 @@ class OptimizationRunner:
         validation_passed = bool(best_ho_comps.get("eligible_for_promotion")) and (
             best_ho_reward >= base_ho_reward - 0.01
         )
+        qualifies_for_production_promotion = validation_passed and evaluation_tier == "qualifying_live"
 
         run.status = "completed"
         run.rollouts_completed = rollouts
@@ -403,6 +444,13 @@ class OptimizationRunner:
         run.validation_passed = validation_passed
         run.completed_at = datetime.now(timezone.utc)
         run.summary_json = {
+            "evaluation_tier": evaluation_tier,
+            "provider_mode": provider_mode,
+            "provider_name": caps.provider_name,
+            "model_id": caps.model_id,
+            "dataset_version": dataset.version,
+            "rubric_version": RUBRIC_VERSION,
+            "qualifies_for_production_promotion": qualifies_for_production_promotion,
             "baseline_train": seed_comps,
             "best_train": best_node.reward_components,
             "baseline_held_out": base_ho_comps,

@@ -313,13 +313,23 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                     </div>
                   </div>
                   <div className="rounded-lg bg-[#090B0A] border border-white/[0.06] p-2">
-                    <div className="text-[#9AA39B]">TTFT / Latency</div>
+                    <div className="text-[#9AA39B]">TTFT / Total</div>
                     <div className="font-mono text-[#F3F5F2] mt-0.5">
-                      {diag.ttft_ms ? `${Math.round(diag.ttft_ms)}ms` : '-'} /{' '}
-                      {diag.latency_ms ? `${Math.round(diag.latency_ms)}ms` : '-'}
+                      {diag.ttft_ms != null ? `${Math.round(diag.ttft_ms)}ms` : 'N/A'} /{' '}
+                      {(diag.request_latency_ms ?? diag.latency_ms) != null
+                        ? `${Math.round((diag.request_latency_ms ?? diag.latency_ms)!)}ms`
+                        : '-'}
                     </div>
                   </div>
                 </div>
+                {(diag.tokens_per_second != null || diag.token_count_source) && (
+                  <div className="text-[11px] text-[#9AA39B] font-mono">
+                    {diag.tokens_per_second != null ? `Speed: ${diag.tokens_per_second} tok/s` : ''}
+                    {diag.tokens_per_second != null && diag.token_count_source ? ' · ' : ''}
+                    {diag.token_count_source ? `Tokens: ${diag.token_count_source}` : ''}
+                    {diag.prepare_turn_ms != null ? ` · App prep: ${diag.prepare_turn_ms}ms` : ''}
+                  </div>
+                )}
                 {diag.summary_used && (
                   <div className="text-[11px] text-[#66E5B5]">
                     Summary active: compressed {diag.summary_covered_count} earlier messages ({diag.summary_tokens} tokens).

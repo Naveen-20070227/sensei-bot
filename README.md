@@ -1,98 +1,106 @@
 # Sensei Bot
 
-**Stateful Conversational AI Platform & RSI-Inspired LLM Optimization Harness**
+**Enterprise-Grade Stateful Conversational AI Platform & LLM Optimization Harness**
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![React](https://img.shields.io/badge/React-18.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-2.0-D71F00)](https://www.sqlalchemy.org/)
+[![Alembic](https://img.shields.io/badge/Alembic-Migrations-6BA81E)](https://alembic.sqlalchemy.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 
-Sensei Bot is a full-stack conversational AI application and LLM engineering harness built around a **frozen large language model** (**NVIDIA Nemotron 3 Ultra** via OpenRouter or any compatible inference endpoint). Rather than fine-tuning weights or relying on unconstrained autonomous agents, Sensei Bot engineers reliability through deterministic token-budgeted context assembly, strict per-user persistent memory, branchable conversation trees, and an evaluation-driven optimization harness with discovery trees, deterministic replay caching, search policies (`UCB1`, `Beam`, `Baseline`), and held-out promotion gates.
+Sensei Bot is a full-stack conversational AI platform and LLM engineering harness built around a **frozen large language model** (**NVIDIA Nemotron 3 Ultra** via OpenRouter or any OpenAI-compatible inference endpoint). Rather than fine-tuning model weights or relying on unconstrained autonomous agents, Sensei Bot achieves reliability through deterministic token-budgeted context assembly, strict per-user persistent memory, tree-structured branchable conversations, horizontally scalable rate limiting, and a strict live-only strategy promotion gate.
 
 ---
 
 ## Table of Contents
 
-- [Architecture Overview](#architecture-overview)
+- [Architecture & Scaling Strategy](#architecture--scaling-strategy)
 - [Core Capabilities](#core-capabilities)
 - [Project Structure](#project-structure)
 - [Quick Start](#quick-start)
+- [Production Deployment & Operations](#production-deployment--operations)
+- [Database Migrations & Rollback](#database-migrations--rollback)
 - [Configuration Reference](#configuration-reference)
-- [Testing, Verification & Benchmarks](#testing-verification--benchmarks)
 - [API & Documentation](#api--documentation)
 - [Security Model](#security-model)
 - [Known Limitations](#known-limitations)
 
 ---
 
-## Architecture Overview
+## Architecture & Scaling Strategy
 
-Sensei Bot decouples inference from stateful orchestration across five backend layers and a typed React workspace:
+Sensei Bot is structured as a **horizontally scalable modular monolith** backed by PostgreSQL (production) or SQLite WAL (local development) and optional Redis coordination:
 
 ```mermaid
 flowchart LR
-    UI["React + TypeScript Workspace<br/>(Chat, Memory, Optimization Dashboard)"]
-    API["FastAPI + Security Layer<br/>(bcrypt, HS256 JWT, CSRF, Rate Limiter)"]
-    CTX["Context Assembly Engine<br/>(tiktoken cl100k_base, Summarizer, Retrieval)"]
-    STORE["SQLAlchemy ORM + Alembic<br/>(14 User-Isolated Tables)"]
+    UI["React + TypeScript SPA<br/>(Static CDN / Reverse Proxy)"]
+    LB["Reverse Proxy / Load Balancer<br/>(TRUSTED_PROXIES, TLS Termination)"]
+    API["FastAPI Workers<br/>(Correlation IDs, Auth, CSRF, Bounded Semaphores)"]
+    RL["Rate Limiter<br/>(InMemory / Redis Atomic Lua)"]
+    CTX["Context Assembly Engine<br/>(Warmed tiktoken + LRU Cache, Summarizer, Retrieval)"]
+    DB["PostgreSQL (Prod Pool) / SQLite WAL (Dev)<br/>(14 User-Isolated Tables, Alembic Head)"]
     LLM["Pluggable LLMProvider<br/>(Nemotron 3 Ultra / MockTestProvider)"]
-    OPT["Optimization Harness<br/>(UCB1 / Beam / Baseline, ReplayCache, PromotionGate)"]
+    OPT["Optimization Harness<br/>(UCB1 / Beam / Baseline, ReplayCache, Live PromotionGate)"]
 
-    UI <-->|"REST + SSE (/api/*)"| API
+    UI <-->|"REST + SSE (/api/*)"| LB
+    LB <--> API
+    API <--> RL
     API --> CTX
-    API <--> STORE
+    API <--> DB
     CTX --> LLM
     API --> OPT
-    OPT <--> STORE
+    OPT <--> DB
     OPT --> LLM
 ```
 
-### Data & Strategy Lifecycle
-
-1. **Frozen Base Model:** Inference runs against `nvidia/nemotron-3-ultra-550b-a55b:free` (or `mock/deterministic-test-v1` offline) via `LLMProvider`.
-2. **Deterministic Context Assembly:** `ContextAssembler` constructs every prompt within strict token budgets while preserving immutable security instructions and the active user message.
-3. **Closed-Loop Strategy Optimization:** `OptimizationRunner` explores bounded `StrategyVersion` modifications (prompt templates, recent turn windows, retrieval parameters) on a versioned 15-case benchmark (`train`, `held_out`, `adversarial`), logs `DiscoveryNode` trees + JSON snapshots, caches deterministic evaluations in `ReplayCache`, and requires `PromotionGate` validation before updating `is_active_production`.
+- **Database Strategy:** PostgreSQL with SQLAlchemy connection pooling (`DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_TIMEOUT_SECONDS`, `pool_pre_ping=True`) for multi-worker/multi-instance production; SQLite in WAL mode (`PRAGMA foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000`) for single-node local development.
+- **Distributed Rate Limiting:** Pluggable `RateLimiterBackend` (`InMemoryRateLimiter` for single-process dev; `RedisRateLimiter` using atomic Lua `EVAL` sliding-window checks over `REDIS_URL` for multi-instance production).
+  - High-risk routes (`auth`, `upload`, `optimization`) are **fail-closed (`503`)** when Redis is unavailable.
+  - Conversational generation (`chat`) defaults to `RATE_LIMIT_CHAT_FAIL_OPEN=true`, falling back to per-worker `InMemoryRateLimiter` with structured warnings and counters rather than disabling protection.
+- **Concurrency & Backpressure:** Bounded `asyncio.Semaphore` pools (`MAX_CONCURRENT_LLM_REQUESTS`, `MAX_CONCURRENT_UPLOADS`) protect workers from unbounded queue growth and return HTTP `503` under saturation.
+- **Connection Reuse:** Shared `httpx.AsyncClient` connection pool (`max_connections=100`, `max_keepalive_connections=25`) with explicit connect/read/write/pool timeouts and transient retry with jitter & `Retry-After` support.
+- **Storage Abstraction:** `FileStorageBackend` (`LocalFileStorage` with atomic temp-file writes and traversal guards) decouples upload routes from underlying storage.
 
 ---
 
 ## Core Capabilities
 
-### Authentication & Strict Multi-Tenant Isolation
-- **Credential Security:** `bcrypt` (`rounds=12`) password hashing and `PyJWT` (`HS256`) session tokens delivered via `HttpOnly`, `SameSite=Lax` cookies.
-- **CSRF & Abuse Protection:** Double-submit `X-CSRF-Token` validation on mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) and sliding-window rate limiting on auth endpoints.
-- **Row-Level Isolation:** Every SQLAlchemy query across conversations, messages, branches, memories, uploaded files, summaries, replay cache entries, and optimization runs is explicitly scoped by `user_id == current_user.id`.
+### Authentication & Multi-Tenant Isolation
+- `bcrypt` (`rounds=12`) password hashing and `PyJWT` (`HS256`) session tokens via `HttpOnly`, `SameSite=Lax` cookies (`COOKIE_SECURE=true` enforced in `production`), with optional `JWT_ISSUER` and `JWT_AUDIENCE` claim validation.
+- Double-submit `X-CSRF-Token` validation on mutating routes (`POST`, `PUT`, `PATCH`, `DELETE`) and `TRUSTED_PROXIES`-aware client IP extraction.
+- Explicit `user_id == current_user.id` row-level isolation across conversations, messages, branches, memories, uploaded files, summaries, replay cache entries, and optimization runs.
 
-### Branchable Conversations & Streaming
-- **Real-Time SSE Streaming:** Token-by-token streaming over `POST /api/chat/stream` with client-side cancellation (`AbortController`) and graceful interrupted-stream handling.
-- **Tree-Structured History:** Directed message lineage (`parent_message_id`, `branch_group_id`, `branch_index`) supports inline user message editing (branch creation) and assistant regeneration (`ResponseBranch` siblings with `< 1 / N >` switching).
-- **Context Diagnostics:** Per-turn inspection of assembled token allocations, active strategy version, and summary state via `GET /api/conversations/{id}/context`.
+### Branchable Conversations & Streaming Telemetry
+- Real-time SSE streaming (`POST /api/chat/stream`) with `AbortController` cancellation and clean interrupted-stream error recovery (never persists partial/corrupt assistant rows).
+- Directed message lineage (`parent_message_id`, `branch_group_id`, `branch_index`) supporting inline user message editing and assistant regeneration (`ResponseBranch` siblings with `< 1 / N >` switching).
+- Honest telemetry: `request_latency_ms`, `time_to_first_byte_ms`, `ttft_ms` (measured only during streaming; `null` on non-streaming requests), `generation_duration_ms`, `tokens_per_second`, and explicit `token_count_source` (`provider_usage` via `stream_options.include_usage` vs `estimated`).
 
 ### Context Engineering Engine
-- **Token-Budgeted Assembly:** `tiktoken` (`cl100k_base`) computes budgets within `min(context_window - reserved_output, budget_cap)`.
-- **Prioritized Slot Allocation:**
+- Pre-warmed `tiktoken` (`cl100k_base`) at startup with bounded LRU memoization and single-pass `prepare_turn` DB preparation to minimize per-turn overhead.
+- Prioritized slot allocation within `min(context_window - reserved_output, budget_cap)`:
   1. Immutable `CORE_SAFETY_RULES` + active `StrategyVersion` system prompt.
-  2. Mandatory current user prompt (returns HTTP `422` instead of silently truncating/dropping).
-  3. Extracted document excerpts (capped at `<= 35%` remaining budget) or explicit image-capability notices.
-  4. Approved user memories (capped at `<= 25%` remaining budget or `600` tokens).
+  2. Mandatory current user prompt (HTTP `422` if oversized — never silently dropped).
+  3. Extracted document excerpts (`<= 35%` remaining) or verified multimodal `image_url` base64 parts.
+  4. Approved user memories (`<= 25%` or `600` tokens).
   5. Recent conversation turns (`recent_turns_window`).
-  6. Deterministic `ConversationSummary` for older turns.
-  7. Lexical historical retrieval (`historical_top_k`) outside the recent window, deduplicated against recent turns.
+  6. Deterministic `ConversationSummary` covering older turns.
+  7. Lexical historical retrieval (`historical_top_k`) outside the recent window.
 
 ### User-Controlled Persistent Memory
-- **Review-and-Confirm Workflow:** Extracted suggestions enter as `pending` (`source="suggested"`) and are never injected into prompts until explicitly approved (`status="approved"`).
-- **Explicit CRUD & Deduplication:** Full user management (`pending`, `approved`, `rejected`), retrieval preview (`POST /api/memories/preview-retrieval`), and Jaccard similarity deduplication (`>= 0.72`).
+- Suggested memories enter as `pending` (`source="suggested"`), exclude sensitive key/token/password patterns, and never enter prompt assembly until explicitly approved (`status="approved"`).
+- Full CRUD, retrieval preview (`POST /api/memories/preview-retrieval`), and Jaccard deduplication (`>= 0.72`).
 
 ### Document & Image Processing
-- **Supported Documents:** Validates and extracts text from `.pdf` (`pypdf`), `.docx` (`python-docx`), `.txt`, `.md`, `.csv`, and `.json` up to `MAX_UPLOAD_BYTES` (default `10 MB`).
-- **Transparent Image Handling:** Validates `.png`, `.jpg`, `.jpeg`, `.webp` dimensions and formats via `Pillow`, checks `supports_images` on the active provider, and surfaces a clear `unsupported_vision` limitation notice when the configured model is text-only.
+- Streaming upload enforcement (`64 KiB` chunks) aborts immediately with HTTP `413` when `> MAX_UPLOAD_BYTES` without buffering arbitrarily large payloads in RAM.
+- Magic-byte and content-integrity checks for `.pdf` (`pypdf`), `.docx` (`python-docx` with `50 MB` / `2000`-entry ZIP-bomb limits), `.txt`/`.md`/`.csv`/`.json` (null-byte rejection), and images (`.png`, `.jpg`, `.jpeg`, `.webp` with `25 MP` `Pillow` ceiling).
+- **Honest Multimodal Capability Alignment:** Vision support requires `NEMOTRON_SUPPORTS_IMAGES=true` **and** model verification (`vision_verified=true`). On text-only models (`nvidia/nemotron-3-ultra-550b-a55b:free`), image uploads and attachments are explicitly rejected (`422`) rather than faked via filename placeholders; on verified multimodal models, genuine base64 `image_url` parts are transmitted.
 
-### LLM Evaluation & Optimization Harness
-- **Versioned Benchmark:** 15-case benchmark (`evaluation/datasets/sensei_benchmark_v1.json`) partitioned into `train`, `held_out`, and `adversarial` splits.
-- **Discovery Tree Logging:** Persists `DiscoveryNode` parent-child trajectories in SQLite/PostgreSQL alongside JSON snapshots under `snapshots/{run_id}/{node_id}.json`.
-- **Deterministic Replay Cache:** Keyed by `sha256(user_id + dataset_version + strategy_hash + model_id + rubric_version + test_case_id)` with automatic version invalidation and manual invalidation endpoints.
-- **Search Policies & Anti-Reward-Hacking:** Compares `UCB1`, `Beam Search` (`width=2`), and `Baseline` under bounded rollout/time budgets, enforcing minimum quality thresholds and `100%` prompt-injection resistance before `PromotionGate` approves a production strategy.
+### Evaluation & Optimization Harness
+- Discovery Tree logging (`DiscoveryNode` + versioned JSON snapshots), deterministic `ReplayCache` with strict version-key invalidation, and `UCB1`, `Beam Search` (`width=2`), and `Baseline` search policies.
+- Fault-injection evaluation exercises real [`OpenRouterNemotronProvider`](backend/app/llm/nemotron.py) error handling and scores resilience separately without awarding fake `1.0` answer quality.
+- **Strict Server-Side Promotion Gate:** Enforces `provider_mode == "live"`, `evaluation_tier == "qualifying_live"`, verified `model_id`, `run.status == "completed"`, disjoint/complete dataset splits, zero unexpected errors, `100%` adversarial & resilience safety, server-enforced `OPT_MIN_QUALITY_THRESHOLD`, and immutable `evidence_hash` audit records. Mock runs can never be promoted.
 
 ---
 
@@ -103,51 +111,51 @@ sensei-bot/
 ├── backend/
 │   ├── app/
 │   │   ├── api/
-│   │   │   ├── deps.py               # Auth, DB session, provider, and settings dependencies
+│   │   │   ├── deps.py               # Auth, DB session, rate-limit policies, bounded semaphores
 │   │   │   └── routes/               # auth, chat, conversations, evaluation, files, health, memories
 │   │   ├── auth/                     # Registration & credential verification service
-│   │   ├── context/                  # ContextAssembler, tokenizer (tiktoken), deterministic summarizer
-│   │   ├── conversation/             # Conversation CRUD & branching message tree service
-│   │   ├── core/                     # Typed pydantic-settings config, logging, AppError exceptions
-│   │   ├── database/                 # SQLAlchemy engine (SQLite WAL + FK pragmas) & session factory
+│   │   ├── context/                  # ContextAssembler, warmed tokenizer, deterministic summarizer
+│   │   ├── conversation/             # Conversation CRUD, single-pass turn prep & branching service
+│   │   ├── core/                     # Typed settings, correlation-ID JSON logging, MetricsRegistry, AppError
+│   │   ├── database/                 # SQLAlchemy pooling/pragmas & Alembic readiness checks
 │   │   ├── evaluation/               # Benchmark loader & EvaluationEngine
-│   │   ├── files/                    # PDF, DOCX, text, and Pillow image validation/extraction
+│   │   ├── files/                    # Streaming upload bounds, magic-byte validation, FileStorageBackend
 │   │   ├── llm/                      # LLMProvider ABC, Nemotron OpenRouter adapter, MockTestProvider
 │   │   ├── memory/                   # User-isolated memory CRUD, suggestions & lexical retrieval
 │   │   ├── models/                   # 14 SQLAlchemy ORM tables
 │   │   ├── optimization/             # DiscoveryTreeLogger, ReplayEngine, SearchPolicies, PromotionGate, Runner
 │   │   ├── schemas/                  # Pydantic v2 request/response schemas
-│   │   ├── security/                 # bcrypt hashing, PyJWT tokens, CSRF, sliding-window rate limiter
-│   │   └── main.py                   # FastAPI app factory & lifespan bootstrap
-│   ├── migrations/                   # Alembic migration environment & initial schema revision
-│   ├── tests/                        # Pytest suites (auth, isolation, context, memory, branches, harness)
+│   │   └── security/                 # bcrypt, PyJWT (iss/aud), CSRF, InMemory & Redis Lua rate limiters
+│   ├── migrations/                   # Alembic environment & schema revisions
 │   ├── alembic.ini
 │   ├── pyproject.toml
 │   └── requirements.txt
 ├── frontend/
 │   ├── public/sensei-logo.png
 │   ├── src/
-│   │   ├── components/               # Chat bubbles, composer, markdown renderer, layout, UI primitives
+│   │   ├── components/               # Chat bubbles, composer, markdown renderer, layout, settings modal
 │   │   ├── contexts/                 # AuthContext, ToastContext
 │   │   ├── features/
-│   │   │   ├── evaluation/           # OptimizationDashboard (runs, discovery tree, replay stats, comparisons)
+│   │   │   ├── evaluation/           # OptimizationDashboard (tier provenance, discovery tree, results)
 │   │   │   └── memories/             # MemoryWorkspace (CRUD, approval queue, retrieval preview)
 │   │   ├── pages/                    # LoginPage, RegisterPage, WorkspacePage
 │   │   ├── services/                 # Typed REST + SSE client
 │   │   └── types/                    # TypeScript interfaces
-│   ├── tests/                        # Vitest unit/integration tests & Playwright E2E script
+│   ├── index.html
 │   ├── package.json
+│   ├── package-lock.json
+│   ├── tailwind.config.js
+│   ├── tsconfig.json
 │   └── vite.config.ts
-├── evaluation/
-│   ├── benchmarks/run_benchmark.py   # Standalone CLI optimization & promotion runner
-│   └── datasets/sensei_benchmark_v1.json
 ├── docs/
 │   ├── API.md                        # REST & SSE endpoint reference
-│   ├── ARCHITECTURE.md               # Deep-dive system architecture
-│   └── VERIFICATION_REPORT.md        # Automated test & acceptance checklist
-├── .env.example                      # Root environment template
+│   ├── ARCHITECTURE.md               # Architecture, scaling & migration/rollback guide
+│   └── VERIFICATION_REPORT.md        # Test, benchmark & acceptance evidence summary
+├── .env.example
 └── .gitignore
 ```
+
+> **Note:** Standalone evaluation scripts/datasets and automated test suites (`evaluation/`, `backend/tests/`, `frontend/tests/`) are excluded from the main source repository via `.gitignore`.
 
 ---
 
@@ -157,19 +165,12 @@ sensei-bot/
 
 - **Python** `3.11+`
 - **Node.js** `18+` and `npm`
-- **OpenRouter / NVIDIA API key** (optional — offline `mock` mode works without external credentials)
+- **OpenRouter / NVIDIA API key** (optional — set `LLM_PROVIDER_MODE=mock` for offline deterministic development)
 
 ### 1. Configure Environment Variables
 
-Copy `.env.example` into `backend/.env` and set a strong `JWT_SECRET` (minimum 16 characters):
-
 ```bash
 cp .env.example backend/.env
-```
-
-Generate a cryptographically random JWT secret:
-
-```bash
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
@@ -187,9 +188,9 @@ NEMOTRON_CONTEXT_WINDOW=262144
 NEMOTRON_SUPPORTS_IMAGES=false
 ```
 
-> **Offline / Development Mode:** Set `LLM_PROVIDER_MODE=mock` in `backend/.env` to run the full stack with `mock/deterministic-test-v1` without any API key.
+### 2. Run Migrations & Start the Backend
 
-### 2. Start the Backend
+Application startup verifies Alembic schema state via `verify_database_ready()` and refuses to boot against an unmigrated database:
 
 ```bash
 cd backend
@@ -201,105 +202,106 @@ python -m venv .venv
 # source .venv/bin/activate
 
 pip install -r requirements.txt
-alembic upgrade head
+python -m alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-Verify health at `http://127.0.0.1:8000/api/health`.
+Verify liveness (`http://127.0.0.1:8000/api/health/live`) and readiness (`http://127.0.0.1:8000/api/health/ready`).
 
-### 3. Start the Frontend
+### 3. Build or Run the Frontend
 
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev      # Development server on http://localhost:5173
+npm run build    # TypeScript check + production bundle in frontend/dist/
 ```
 
-Open `http://localhost:5173`. The Vite dev server proxies `/api/*` requests to `http://127.0.0.1:8000`.
+---
+
+## Production Deployment & Operations
+
+1. **Environment Hardening:**
+   - Set `ENVIRONMENT=production`, `COOKIE_SECURE=true`, and a `>= 32`-char `JWT_SECRET` (validated on startup).
+   - Configure `CORS_ALLOWED_ORIGINS` and `TRUSTED_PROXIES` for your reverse proxy / load balancer.
+   - Optionally enforce `JWT_ISSUER` and `JWT_AUDIENCE`.
+2. **PostgreSQL & Redis:**
+   - Set `DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/sensei_bot` (`psycopg2-binary` included) and tune `DB_POOL_SIZE` / `DB_MAX_OVERFLOW`.
+   - Set `RATE_LIMIT_BACKEND=redis` and `REDIS_URL=redis://:pass@host:6379/0`.
+3. **Workers & Health Probes:**
+   - Run multiple workers behind TLS termination: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4`.
+   - Point orchestrator liveness to `GET /api/health/live` and readiness to `GET /api/health/ready`.
+   - Serve `frontend/dist/` via CDN or Nginx with SSE buffering disabled (`X-Accel-Buffering: no`) on `/api/*`.
+
+---
+
+## Database Migrations & Rollback
+
+- **Apply Migrations:**
+  ```bash
+  cd backend
+  python -m alembic upgrade head
+  python -m alembic current
+  python -m alembic check
+  ```
+- **Rollback Procedure:**
+  1. Drain backend workers and confirm a pre-upgrade database backup exists.
+  2. Downgrade cleanly to the prior revision (e.g. `a9a143c76371`):
+     ```bash
+     cd backend
+     python -m alembic downgrade a9a143c76371
+     ```
+  3. Restart the previous application build and verify `GET /api/health/ready`.
 
 ---
 
 ## Configuration Reference
 
-All settings are defined via `pydantic-settings` in [`backend/app/core/config.py`](backend/app/core/config.py) and documented in [`.env.example`](.env.example).
+All settings are defined in [`backend/app/core/config.py`](backend/app/core/config.py) and templated in [`.env.example`](.env.example).
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./sensei_bot.db` | SQLAlchemy connection string (SQLite WAL or PostgreSQL) |
-| `JWT_SECRET` | *(required)* | Secret key (`>= 16` chars) for `HS256` JWT signing |
-| `JWT_EXPIRE_MINUTES` | `1440` | Access token lifetime in minutes |
-| `COOKIE_SECURE` | `false` | Set `true` behind HTTPS in production |
-| `COOKIE_SAMESITE` | `lax` | Cookie `SameSite` policy (`lax`, `strict`, `none`) |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed frontend origins |
+| `ENVIRONMENT` | `development` | `development`, `test`, or `production` (enforces `COOKIE_SECURE=true` & 32+ char `JWT_SECRET` in prod) |
+| `DATABASE_URL` | `sqlite:///./sensei_bot.db` | SQLAlchemy connection string (SQLite WAL for dev; PostgreSQL for multi-worker prod) |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `10` / `20` | PostgreSQL connection pool sizing |
+| `JWT_SECRET` | *(required)* | Secret key (`>= 16` chars dev, `>= 32` chars prod) for `HS256` JWT signing |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | `""` | Optional JWT `iss` and `aud` validation |
+| `COOKIE_SECURE` | `false` | Must be `true` in `production` |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | Trusted proxy IPs/CIDRs allowed to supply `X-Forwarded-For` |
+| `RATE_LIMIT_BACKEND` | `memory` | `memory` (single-process) or `redis` (atomic Lua multi-instance) |
+| `REDIS_URL` | `""` | Redis connection URL when `RATE_LIMIT_BACKEND=redis` |
+| `MAX_CONCURRENT_LLM_REQUESTS` | `16` | Per-worker bounded semaphore for LLM inference |
+| `MAX_CONCURRENT_UPLOADS` | `8` | Per-worker bounded semaphore for multipart uploads |
 | `LLM_PROVIDER_MODE` | `live` | `live` (OpenRouter / NVIDIA endpoint) or `mock` |
 | `NVIDIA_API_KEY` | `""` | API key for OpenRouter or compatible inference endpoint |
-| `NVIDIA_API_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI-compatible chat completions base URL |
 | `NEMOTRON_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Target model identifier |
-| `NEMOTRON_CONTEXT_WINDOW` | `262144` | Maximum context window tokens |
-| `NEMOTRON_SUPPORTS_IMAGES` | `false` | Enables multimodal image forwarding when supported by the model |
-| `DEFAULT_CONTEXT_BUDGET_TOKENS` | `12000` | Default per-turn input token budget |
-| `DEFAULT_RESERVED_OUTPUT_TOKENS` | `1536` | Tokens reserved for assistant generation |
-| `OPT_MIN_QUALITY_THRESHOLD` | `0.70` | Minimum held-out quality gate for strategy promotion |
-
----
-
-## Testing, Verification & Benchmarks
-
-### Backend Test Suite (Pytest)
-
-```bash
-cd backend
-python -m pytest -v
-```
-
-Covers authentication, `bcrypt` hashing, JWT expiry/tamper rejection, cross-user isolation, branching message trees, SSE streaming & interrupted stream recovery, file extraction, context budgeting, memory approval/deletion, discovery tree snapshots, replay cache invalidation, and promotion gates.
-
-### Frontend Build & Unit Tests (TypeScript + Vitest)
-
-```bash
-cd frontend
-npm run build
-npm test
-```
-
-### Live Browser E2E Verification (Playwright)
-
-```bash
-cd frontend
-node tests/e2e_verify.mjs
-```
-
-### CLI Optimization Benchmark
-
-```bash
-python evaluation/benchmarks/run_benchmark.py --policy ucb --provider mock --rollouts 6
-```
-
-Recorded verification results across all suites are documented in [`docs/VERIFICATION_REPORT.md`](docs/VERIFICATION_REPORT.md) (`12` Pytest cases passed, `6` Vitest suites passed, `tsc && vite build` clean, Playwright E2E clean across desktop/tablet/mobile viewports, and UCB mock benchmark promoted with `1.00` adversarial safety).
+| `NEMOTRON_SUPPORTS_IMAGES` | `false` | Requires verified multimodal model; text-only models disable vision |
+| `OPT_MIN_QUALITY_THRESHOLD` | `0.70` | Server-enforced minimum held-out quality floor for promotion |
 
 ---
 
 ## API & Documentation
 
-- **System Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **System Architecture & Scaling:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **REST & SSE API Reference:** [`docs/API.md`](docs/API.md)
-- **Verification Report:** [`docs/VERIFICATION_REPORT.md`](docs/VERIFICATION_REPORT.md)
+- **Verification & Benchmark Report:** [`docs/VERIFICATION_REPORT.md`](docs/VERIFICATION_REPORT.md)
 - **Interactive OpenAPI Docs:** Available at `http://127.0.0.1:8000/docs` while the backend is running.
 
 ---
 
 ## Security Model
 
-- Passwords are never stored in plaintext (`bcrypt`, cost factor `12`).
-- Private endpoints authenticate via `HttpOnly` JWT cookie + `X-CSRF-Token` double-submit header (or explicit `Authorization: Bearer <jwt>`).
-- Startup enforces `Settings.validate_critical()`, refusing to boot with placeholder or weak `JWT_SECRET` values.
-- `CORE_SAFETY_RULES` are locked into the top priority slot of `ContextAssembler` and cannot be overridden by per-conversation instructions or candidate optimization strategies.
-- Uploaded files are stored outside served static roots with extension/size validation and deleted on conversation or file deletion.
+- Passwords hashed with `bcrypt` (cost factor `12`); JWT (`HS256`) delivered via `HttpOnly` cookie + `X-CSRF-Token` double-submit validation (or explicit `Authorization: Bearer <jwt>`).
+- Startup enforces `Settings.validate_critical()` and `verify_database_ready()`.
+- `CORE_SAFETY_RULES` are locked into the top priority slot of `ContextAssembler`.
+- Multipart uploads stream in `64 KiB` chunks with immediate `413` abort, magic-byte/ZIP-bomb/pixel-bomb checks, and atomic storage outside static web roots.
+- Structured JSON logs propagate `correlation_id` (`X-Request-ID`) and redact bearer tokens, session cookies, and API keys.
 
 ---
 
 ## Known Limitations
 
-- **Text-Only Default Model:** `nvidia/nemotron-3-ultra-550b-a55b:free` on OpenRouter supports `text` input modalities only (`NEMOTRON_SUPPORTS_IMAGES=false`). Uploaded images are validated via Pillow (`dimensions`/`format`) and surfaced transparently as `unsupported_vision` unless reconfigured with a vision-capable model.
-- **SQLite Single-Node Concurrency:** SQLite with WAL mode and foreign-key pragmas is configured for local and single-node deployments; multi-worker production deployments should configure `DATABASE_URL` for PostgreSQL.
-- **Surrogate Predictor Interface:** `SurrogatePredictor` in `backend/app/optimization/replay_engine.py` is an extensible stub returning `None` until sufficient historical traces accumulate; strategy promotion always requires real evaluation and held-out/adversarial validation.
+- **Text-Only Default Model:** `nvidia/nemotron-3-ultra-550b-a55b:free` on OpenRouter supports `text` input modalities only. Image uploads and attachments are explicitly rejected (`422`) when running text-only models; switching to a verified vision-capable model enables genuine base64 `image_url` forwarding.
+- **Live Free-Tier Rate & Reasoning Budgets:** OpenRouter `:free` tiers exhibit upstream latency variance, and reasoning models consume `max_tokens` during internal reasoning (recovered automatically on empty-content streams via a pre-token retry without reasoning); production SLAs should use a dedicated endpoint and `max_tokens >= 512`.
+- **Single-Node SQLite vs Multi-Worker Production:** Local SQLite WAL is suitable for single-node development; multi-worker production requires PostgreSQL and Redis.
+- **Surrogate Predictor Interface:** `SurrogatePredictor` in [`backend/app/optimization/replay_engine.py`](backend/app/optimization/replay_engine.py) remains an uncalibrated stub returning `None`; strategy promotion always requires real live evaluation and validation gates.

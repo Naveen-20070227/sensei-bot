@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_app_settings, get_current_user, get_db
+from app.api.deps import (
+    enforce_optimization_rate_limit,
+    get_app_settings,
+    get_current_user,
+    get_db,
+)
 from app.conversation.service import ensure_default_strategy
 from app.core.config import Settings
 from app.core.exceptions import NotFoundError
@@ -63,6 +68,7 @@ def list_datasets(
                 "train": sum(1 for c in (d.cases_json or []) if c.get("split") == "train"),
                 "held_out": sum(1 for c in (d.cases_json or []) if c.get("split") == "held_out"),
                 "adversarial": sum(1 for c in (d.cases_json or []) if c.get("split") == "adversarial"),
+                "resilience": sum(1 for c in (d.cases_json or []) if c.get("split") == "resilience"),
             },
             "is_global": d.is_global,
         }
@@ -102,7 +108,12 @@ def list_runs(
     return [EvaluationRunResponse.model_validate(r) for r in runs]
 
 
-@router.post("/runs", response_model=EvaluationRunResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/runs",
+    response_model=EvaluationRunResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_optimization_rate_limit)],
+)
 async def create_optimization_run(
     payload: EvaluationRunCreateRequest,
     current_user: User = Depends(get_current_user),
@@ -191,9 +202,11 @@ def promote_run_candidate(
     payload: PromoteRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
 ) -> PromotionRecordResponse:
     record = PromotionGate.evaluate_and_promote(
         db,
+        settings=settings,
         user_id=current_user.id,
         run_id=run_id,
         candidate_strategy_id=payload.strategy_version_id,
@@ -232,7 +245,7 @@ def list_promotions(
     return [PromotionRecordResponse.model_validate(p) for p in rows]
 
 
-@router.post("/compare-policies")
+@router.post("/compare-policies", dependencies=[Depends(enforce_optimization_rate_limit)])
 async def compare_policies(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),

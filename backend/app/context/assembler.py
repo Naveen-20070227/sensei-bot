@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from app.context.tokenizer import estimate_messages_tokens, estimate_tokens, truncate_to_tokens
@@ -119,21 +121,31 @@ class ContextAssembler:
         attachment_budget = max(0, int(remaining * 0.35))
         attachment_blocks: List[str] = []
         attachments_included: List[str] = []
+        image_parts: List[Dict[str, Any]] = []
         image_limitation_note: Optional[str] = None
 
         for file in attachments:
             if file.file_kind == "image":
                 if not supports_images:
-                    image_limitation_note = (
-                        f"Image '{file.original_filename}' was uploaded, but the active model "
-                        f"({model_id}) is text-only and does not support image pixel input."
+                    raise ValidationAppError(
+                        f"Image '{file.original_filename}' cannot be attached because the active model "
+                        f"({model_id}) is text-only and does not support image inputs."
                     )
-                    attachment_blocks.append(f"[Image attachment note: {image_limitation_note}]")
-                else:
-                    attachments_included.append(file.original_filename)
-                    attachment_blocks.append(
-                        f"[Attached image: {file.original_filename} ({file.image_width}x{file.image_height})]"
+                stored_path = getattr(file, "stored_path", None)
+                if not stored_path or not Path(stored_path).is_file():
+                    raise ValidationAppError(
+                        f"Image '{file.original_filename}' binary content is missing; cannot send to multimodal model."
                     )
+                img_bytes = Path(stored_path).read_bytes()
+                encoded = base64.b64encode(img_bytes).decode("ascii")
+                mime = getattr(file, "mime_type", None) or "image/png"
+                image_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                    }
+                )
+                attachments_included.append(file.original_filename)
             elif file.extracted_text:
                 per_doc_cap = max(200, attachment_budget // max(1, len(attachments)))
                 excerpt = truncate_to_tokens(file.extracted_text.strip(), per_doc_cap)
@@ -146,7 +158,12 @@ class ContextAssembler:
         attachment_text = "\n\n".join(attachment_blocks)
         if attachment_text and estimate_tokens(attachment_text) > attachment_budget:
             attachment_text = truncate_to_tokens(attachment_text, attachment_budget)
-        attachment_tokens = estimate_tokens(attachment_text)
+        image_token_cost = len(image_parts) * 280
+        attachment_tokens = estimate_tokens(attachment_text) + image_token_cost
+        if attachment_tokens > remaining:
+            raise ValidationAppError(
+                "Attached content exceeds remaining input token budget. Please reduce attachments or shorten prompt."
+            )
         remaining = max(0, remaining - attachment_tokens)
 
         # 4. Approved user memories (capped at <= 20% of remaining or 600 tokens)
@@ -246,7 +263,15 @@ class ContextAssembler:
         ]
         for msg in recent_selected:
             assembled_messages.append({"role": msg.role, "content": msg.content})
-        assembled_messages.append({"role": "user", "content": current_user_message})
+        if image_parts:
+            assembled_messages.append(
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": current_user_message}, *image_parts],
+                }
+            )
+        else:
+            assembled_messages.append({"role": "user", "content": current_user_message})
 
         # 10. Final token recalculation & emergency trim guarantee
         total_input_tokens = estimate_messages_tokens(assembled_messages)

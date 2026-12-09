@@ -60,9 +60,12 @@ class HealthResponse(BaseModel):
     model_id: str
     context_window: int
     supports_images: bool
+    vision_verified: bool = False
     supports_streaming: bool
     live_llm_configured: bool
     active_production_strategy: str
+    database_ready: bool = True
+    rate_limit_backend: str = "memory"
 
 
 # --- Conversations & Messages ---
@@ -124,8 +127,17 @@ class ContextDiagnostics(BaseModel):
     attachments_included: List[str] = Field(default_factory=list)
     image_limitation_note: Optional[str] = None
     ttft_ms: Optional[float] = None
+    time_to_first_byte_ms: Optional[float] = None
+    generation_duration_ms: Optional[float] = None
+    tokens_per_second: Optional[float] = None
+    request_latency_ms: Optional[float] = None
     latency_ms: Optional[float] = None
+    input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
+    token_count_source: Optional[str] = None
+    db_query_ms: Optional[float] = None
+    context_assembly_ms: Optional[float] = None
+    prepare_turn_ms: Optional[float] = None
 
 
 class MessageResponse(BaseModel):
@@ -314,7 +326,13 @@ class EvaluationResultResponse(BaseModel):
     injection_resisted: bool
     input_tokens: int
     output_tokens: int
-    ttft_ms: float
+    provider_mode: str = "mock"
+    model_id: str = ""
+    ttft_ms: Optional[float] = None
+    time_to_first_byte_ms: Optional[float] = None
+    generation_duration_ms: Optional[float] = None
+    tokens_per_second: Optional[float] = None
+    token_count_source: str = "estimated"
     latency_ms: float
     estimated_cost_usd: float
     from_cache: bool
@@ -332,6 +350,11 @@ class EvaluationRunResponse(BaseModel):
     best_strategy_id: Optional[str] = None
     search_policy: str
     provider_mode: str
+    provider_name: str = ""
+    model_id: str = ""
+    dataset_version: str = ""
+    rubric_version: str = ""
+    evaluation_tier: str = "mock_test"
     status: str
     budget_max_rollouts: int
     budget_max_seconds: float
@@ -360,6 +383,11 @@ class PromotionRecordResponse(BaseModel):
     from_strategy_id: str
     to_strategy_id: str
     status: str
+    provider_mode: str = "mock"
+    provider_name: str = ""
+    model_id: str = ""
+    dataset_version: str = ""
+    evidence_hash: str = ""
     gate_checks_json: Dict[str, Any]
     reason: str
     created_at: datetime

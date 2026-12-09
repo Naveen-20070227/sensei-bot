@@ -1,4 +1,4 @@
-"""Token counting and estimation utilities using tiktoken with safe fallback."""
+"""Token counting and estimation utilities using tiktoken with bounded memoization."""
 
 from __future__ import annotations
 
@@ -21,10 +21,25 @@ def _get_encoding():  # type: ignore[no-untyped-def]
         return None
 
 
+def warm_tokenizer() -> None:
+    """Pre-load BPE encoding tables at application startup to avoid first-request latency spike."""
+    _get_encoding()
+
+
+@lru_cache(maxsize=4096)
+def _cached_token_count(text: str) -> int:
+    enc = _get_encoding()
+    if enc is not None:
+        return len(enc.encode(text, disallowed_special=()))
+    return max(1, (len(text) + 3) // 4)
+
+
 def estimate_tokens(text: str) -> int:
     """Count tokens using cl100k_base when available, falling back to len/4."""
     if not text:
         return 0
+    if len(text) <= 4096:
+        return _cached_token_count(text)
     enc = _get_encoding()
     if enc is not None:
         return len(enc.encode(text, disallowed_special=()))

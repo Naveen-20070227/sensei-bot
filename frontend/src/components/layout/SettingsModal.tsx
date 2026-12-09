@@ -137,7 +137,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-[#9AA39B]">Image Input Support</span>
               <span className="font-mono text-[11px] text-[#F3F5F2]">
-                {health.supports_images ? 'Multimodal enabled' : 'Text-only deployment'}
+                {health.supports_images && health.vision_verified ? 'Multimodal verified' : 'Text-only deployment'}
               </span>
             </div>
             <div className="flex items-center justify-between">

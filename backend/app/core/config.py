@@ -25,20 +25,44 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
 
     DATABASE_URL: str = "sqlite:///./sensei_bot.db"
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_TIMEOUT_SECONDS: int = 30
 
     JWT_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 1440
+    JWT_ISSUER: str = ""
+    JWT_AUDIENCE: str = ""
     COOKIE_NAME: str = "sensei_access_token"
     CSRF_COOKIE_NAME: str = "sensei_csrf_token"
     COOKIE_SECURE: bool = False
     COOKIE_SAMESITE: str = "lax"
 
-    AUTH_RATE_LIMIT_REQUESTS: int = 40
+    # Proxy & Rate Limiting
+    TRUSTED_PROXIES: str = "127.0.0.1,::1"
+    RATE_LIMIT_BACKEND: Literal["memory", "redis"] = "memory"
+    REDIS_URL: str = ""
+    AUTH_RATE_LIMIT_REQUESTS: int = 25
     AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    CHAT_RATE_LIMIT_REQUESTS: int = 60
+    CHAT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    UPLOAD_RATE_LIMIT_REQUESTS: int = 30
+    UPLOAD_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    OPT_RATE_LIMIT_REQUESTS: int = 15
+    OPT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_FAIL_OPEN: bool = False
+    RATE_LIMIT_CHAT_FAIL_OPEN: bool = True
+    RATE_LIMIT_UPLOAD_FAIL_OPEN: bool = False
+    RATE_LIMIT_OPT_FAIL_OPEN: bool = False
 
     CORS_ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Concurrency & Backpressure
+    MAX_CONCURRENT_LLM_REQUESTS: int = 16
+    MAX_CONCURRENT_UPLOADS: int = 8
+
+    # Limits
     MAX_UPLOAD_BYTES: int = 10 * 1024 * 1024  # 10 MB
     MAX_MESSAGE_CHARS: int = 16000
     UPLOAD_DIR: str = "./uploads"
@@ -88,6 +112,10 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     @property
+    def trusted_proxies_list(self) -> List[str]:
+        return [p.strip() for p in self.TRUSTED_PROXIES.split(",") if p.strip()]
+
+    @property
     def upload_path(self) -> Path:
         return Path(self.UPLOAD_DIR)
 
@@ -104,13 +132,20 @@ class Settings(BaseSettings):
         )
 
     def validate_critical(self) -> None:
-        """Validate core security and database settings on startup."""
+        """Validate core security, database, and distributed config on startup."""
         errors: List[str] = []
         secret = self.JWT_SECRET.strip()
         if not secret or secret.startswith("replace-with-") or len(secret) < 16:
             errors.append("JWT_SECRET must be set to a strong random value (at least 16 characters).")
         if not self.DATABASE_URL.strip():
             errors.append("DATABASE_URL must be configured.")
+        if self.RATE_LIMIT_BACKEND == "redis" and not self.REDIS_URL.strip():
+            errors.append("REDIS_URL must be configured when RATE_LIMIT_BACKEND=redis.")
+        if self.ENVIRONMENT.strip().lower() == "production":
+            if len(secret) < 32:
+                errors.append("Production JWT_SECRET must be at least 32 characters.")
+            if not self.COOKIE_SECURE:
+                errors.append("COOKIE_SECURE must be true in production.")
         if errors:
             raise RuntimeError("Invalid application configuration:\n- " + "\n- ".join(errors))
 

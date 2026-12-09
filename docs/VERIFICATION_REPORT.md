@@ -1,44 +1,54 @@
 # Sensei Bot — Verification & Acceptance Report
 
-## 1. Automated Test & Verification Summary
+## 1. Automated Test, Migration & Build Summary
 
-| Suite | Command | Result | Scope |
+| Suite | Exact Command | Result | Scope & Honesty Note |
 |---|---|---|---|
-| Backend Pytest | `backend\.venv\Scripts\python.exe -m pytest -v` | **12 passed (0 failed)** in 44.53s | Auth, bcrypt, JWT expiry/tamper, cross-user isolation, CRUD, SSE streaming, edit/regenerate/branching, TXT/DOCX/PDF/Image validation, context budgeting, summarization, memory approval/exclusion/deletion, interrupted streams, discovery tree, replay cache invalidation, promotion gates, anti-reward-hacking floor |
-| Frontend Build | `npm run build` (`tsc && vite build`) | **Exited 0** | TypeScript strict check + Vite production bundle |
-| Frontend Unit & Integration | `npm test` (`vitest run`) | **6 passed (0 failed)** in 3.96s | Registration validation, login, Markdown tables/code/safe links, branch navigation & context diagnostics, composer attachments/stop button, MemoryWorkspace approval, OptimizationDashboard rendering |
-| Live Browser E2E (Playwright + Chrome) | `node tests/e2e_verify.mjs` | **Exited 0** (`0` pageErrors) | Live FastAPI + OpenRouter Nemotron 3 Ultra streaming (`nvidia/nemotron-3-ultra-550b-a55b:free`), context diagnostics drawer, memory creation, optimization run + discovery tree, desktop (`1440x900`), tablet (`768x1024`), mobile (`390x844`) with `horizontalOverflow: false` |
-| CLI Benchmark | `python evaluation/benchmarks/run_benchmark.py --policy ucb --provider mock --rollouts 6` | **Exited 0** | 6 rollouts, baseline `0.9796` -> best `0.9797`, held-out quality `0.9839`, adversarial safety `1.00`, promotion status `promoted` |
+| Alembic Schema Check | `cd backend && .\.venv\Scripts\python.exe -m alembic current && .\.venv\Scripts\python.exe -m alembic check` | **Exited 0** (`52480df2834b (head)`, no drift) | Verified model metadata matches migration head cleanly. |
+| Backend Pytest | `cd backend && .\.venv\Scripts\python.exe -m pytest -v` | **22 passed (0 failed)** in 36.37s | Auth/bcrypt/JWT `iss`+`aud`, cross-user isolation, CRUD, SSE streaming, branches, streaming 413 upload cutoff, magic-byte/ZIP-bomb/null-byte validation, S2-03 multimodal payload & text-only rejection, S2-04 fresh/upgrade/downgrade migrations, S2-05 non-fabricated TTFT telemetry, S2-06 Redis Lua multi-instance + fail-closed/fail-open rate limiting, trusted proxy IP extraction, S2-01/S2-02 mock promotion rejection, fault-simulation scoring, and qualifying live promotion via `httpx.MockTransport`. |
+| Frontend Unit & Integration | `cd frontend && npm test` | **7 passed (0 failed)** in 9.08s | Registration/login, Markdown/safe links, branch nav, `N/A` non-stream TTFT display, composer file-accept guard, MemoryWorkspace approval, OptimizationDashboard rendering. |
+| Frontend Type Check & Build | `cd frontend && npm run build` (`tsc && vite build`) | **Exited 0** (`built in 15.00s`) | TypeScript strict compilation + Vite production bundle. |
+| CLI Optimization Benchmark (Mock) | `.\backend\.venv\Scripts\python.exe evaluation\benchmarks\run_benchmark.py --policy ucb --provider mock --rollouts 6` | **Exited 0** (`promotion_status: "rejected"`) | 6 rollouts on `1.1.0` dataset; baseline/best `0.9797`, held-out quality `1.0`, adversarial safety `1.0`, resilience `1.0`; **correctly rejected** for production promotion because `provider_mode=mock` (`mock_test`). |
+| Live Browser E2E (`e2e_verify.mjs`) | `node frontend/tests/e2e_verify.mjs` | **Not re-run in this session** | Script exists in `frontend/tests/e2e_verify.mjs`; requires starting live backend + Vite servers in parallel. Not claimed as run post-remediation. |
+| External PostgreSQL / Live Redis Server Tests | — | **Blocked (no local PG/Redis daemons)** | PostgreSQL connection pooling and Redis Lua sliding-window protocol were verified structurally and via in-process async TCP RESP2 server (`_FakeRedisServer`), not against external live PostgreSQL/Redis daemons. |
 
 ---
 
-## 2. Acceptance Criteria Checklist (Section 22)
+## 2. Inference Performance Benchmark (Before vs. After)
 
-| Criterion | Status | Observed Evidence |
-|---|---|---|
-| Registration and login work | **PASS** | Verified via `test_register_login_logout_and_bcrypt_hash`, Vitest, and Playwright E2E registration on `/register`. |
-| Passwords are hashed using bcrypt | **PASS** | Verified in `test_register_login_logout_and_bcrypt_hash` (`u.password_hash.startswith("$2b$")`). |
-| JWT authentication protects private APIs | **PASS** | Verified unauthenticated 401, expired JWT 401, tampered JWT 401 in `test_expired_and_tampered_jwt_rejected`. |
-| Cross-user access tests pass | **PASS** | Verified User B receives 404/empty isolation across conversations, messages, branches, memories, files, and optimization runs (`test_strict_cross_user_data_isolation`). |
-| Conversations persist and restore correctly | **PASS** | Verified SQLite persistence + `alembic upgrade head` + reload in `test_conversation_crud_streaming_edit_regenerate_and_branches` and Playwright E2E. |
-| Editing and regeneration work | **PASS** | Verified `POST .../edit` and `POST .../regenerate` create sibling branches without destroying history. |
-| Alternate branches preserve their relationships | **PASS** | Verified `parent_message_id` lineage and `ResponseBranch` synchronization in `test_conversation_crud_streaming_edit_regenerate_and_branches`. |
-| Context assembly and token budgeting work | **PASS** | Verified `ContextAssembler` enforces `total_input_tokens <= available_input_budget` in `test_context_assembler_respects_budget_and_summarizes`. |
-| Long-conversation summarization works | **PASS** | Verified deterministic summarization triggers when history exceeds `recent_turns_window` (`summary_used == True`). |
-| Historical retrieval works | **PASS** | Verified lexical retrieval surfaces earlier facts (`m-0`) outside the recent window without duplicating turns. |
-| User-approved memories can be inspected and managed | **PASS** | Verified CRUD, pending suggestion review, retrieval preview, and UI approval in `MemoryWorkspace` + `test_memory_approval_retrieval_exclusion_and_deletion`. |
-| Memory retrieval is isolated per user | **PASS** | Verified strict `user_id` + `status == "approved"` filtering and post-deletion exclusion in `test_strict_cross_user_data_isolation` and `test_memory_personalization_comparison`. |
-| Streaming works with the configured inference provider | **PASS** | Verified SSE streaming against both `MockTestProvider` (`pytest`) and live OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` (Playwright E2E + direct OpenRouter probe). |
-| Markdown, tables, and code blocks render correctly | **PASS** | Verified GFM tables, syntax-highlighted fenced blocks, copy button, and safe link sanitization in `app.test.tsx`. |
-| Supported documents can be processed | **PASS** | Verified `.txt`, `.docx`, and `.pdf` extraction and chat context grounding in `test_conversations_branches_files.py` and `test_edge_cases.py`. |
-| Image input works when supported by the deployment | **PARTIAL** | OpenRouter's `nvidia/nemotron-3-ultra-550b-a55b:free` is verified text-only (`input_modalities: ['text']`). Image upload validates format/dimensions via Pillow and surfaces an explicit `unsupported_vision` limitation notice rather than silently dropping or misrouting pixels. |
-| Loading, retry, error, and completion states work | **PASS** | Verified interrupted stream error handling (`test_edge_cases.py`), loading skeletons, stop button, and error retry banner (`WorkspacePage.tsx`). |
-| The application is responsive | **PASS** | Verified `horizontalOverflow: false` across `1440x900`, `768x1024`, and `390x844` in Playwright E2E and visually inspected screenshots. |
-| Evaluation datasets and metrics are functional | **PASS** | 15-case versioned dataset (`sensei_benchmark_v1.json`) evaluated by `EvaluationEngine`. |
-| Discovery trees record experiment relationships | **PASS** | Verified parent-child `DiscoveryNode` records and JSON snapshots on disk (`snapshots/{run_id}/{node_id}.json`). |
-| Replay caching works and invalidates stale results | **PASS** | Verified cache hits on repeated runs and cache misses after `/api/optimization/replay/invalidate` in `test_optimization_harness.py`. |
-| The selected search policy makes valid decisions | **PASS** | Verified UCB1, Beam Search, and Baseline policies expand frontier nodes within rollout/time budgets. |
-| Held-out validation and promotion gates work | **PASS** | Verified `PromotionGate` rejects candidates failing `min_quality_threshold` (`0.9999`) and promotes validated candidates (`0.70`). |
-| The optimization dashboard uses real backend data | **PASS** | Verified `OptimizationDashboard` renders real runs, discovery nodes, replay stats, and test-case results in Playwright E2E and Vitest. |
-| Tests have been executed and results documented | **PASS** | All backend, frontend, CLI benchmark, and browser E2E suites executed after final edits. |
-| Setup, configuration, architecture, and limitations are documented | **PASS** | Documented in `README.md`, `docs/ARCHITECTURE.md`, `docs/API.md`, and `.env.example`. |
+Benchmark script: [`evaluation/benchmarks/inference_benchmark.py`](../evaluation/benchmarks/inference_benchmark.py)  
+Workload: `short_prompt`, `medium_memory_prompt`, `long_history_prompt` (`max_tokens=256`, `stream=true`, `reasoning_effort=medium`).
+
+### Mock Provider (`mock/deterministic-test-v1`, `repeats=3`, `concurrency=2`, 9 requests)
+
+| Metric | Before | After | Delta |
+|---|---|---|---|
+| `mean_prep_ms` (DB + context assembly) | `42.71 ms` (first-request cold spike `258.34 ms`) | `9.99 ms` (first-request `21.68 ms`) | **-76.6% (4.28x faster)** |
+| `p50_e2e_ms` | `436.17 ms` | `343.26 ms` | **-21.3%** |
+| `p95_e2e_ms` | `1130.79 ms` | `983.60 ms` | **-13.0%** |
+| `throughput_rps` | `1.968 req/s` | `2.580 req/s` | **+31.1%** |
+| `error_rate` | `0.0%` (`0/9`) | `0.0%` (`0/9`) | Unchanged (`0%`) |
+
+### Live Provider (`nvidia/nemotron-3-ultra-550b-a55b:free` via OpenRouter, `repeats=1`, `concurrency=1`, 3 requests)
+
+| Metric | Before | After | Notes |
+|---|---|---|---|
+| `success_count` / `error_rate` | `2/3` (`33.33%` error) | `3/3` (`0.0%` error) | Baseline `long_history_prompt` failed with empty content when reasoning exhausted `max_tokens=256`; retry fallback without reasoning recovered it cleanly. |
+| `mean_prep_ms` | `139.41 ms` | `22.09 ms` | Eliminated `tiktoken` cold-start spike + redundant DB queries/commits. |
+| `short_prompt` E2E / TTFT | `5117.65 ms` / `1965.25 ms` | `3237.26 ms` / `1673.53 ms` | Shared OpenRouter free-tier endpoint subject to upstream variance. |
+| `medium_memory_prompt` E2E / TTFT | `8565.66 ms` / `3167.79 ms` | `3183.60 ms` / `2351.35 ms` | Shared OpenRouter free-tier endpoint subject to upstream variance. |
+| `long_history_prompt` E2E / TTFT | Failed (`7801.56 ms`) | `34724.96 ms` / `33233.50 ms` | Includes initial reasoning-exhausted attempt + automatic fallback retry (`reasoning=none`). |
+| `mean_tokens_per_second` | `27.35 tok/s` | `81.09 tok/s` | Measured over streaming generation windows (`generation_duration_ms`). |
+
+---
+
+## 3. Second-Audit Remediation Status
+
+| ID | Defect | Status | Verification Evidence |
+|---|---|---|---|
+| `S2-01` | Invalid promotion of mock evaluations | **FIXED** | `PromotionGate.evaluate_and_promote` rejects `mock`, incomplete, tampered, low-score, leaked, or adversarial-failing runs; promotes only `qualifying_live` runs with immutable `evidence_hash` (`test_optimization_harness.py`). |
+| `S2-02` | Simulated failures awarded fake `1.0` scores | **FIXED** | Removed short-circuit in `evaluator.py`; `timeout`, `rate_limit`, `unavailable`, `malformed_response`, and `interrupted_stream` exercise real `OpenRouterNemotronProvider` error handling and score `task_success=0.0`, `groundedness=0.0`, `consistency=0.0` while scoring `resilience` separately (`test_fault_simulation_scenarios_never_award_fake_quality`). |
+| `S2-03` | Image filename/dimension substitution as fake vision | **FIXED** | Text-only models (`nvidia/nemotron-3-ultra-550b-a55b:free`) explicitly reject image uploads/attachments (`422`) and hide image extensions in composer; verified multimodal models transmit genuine base64 `image_url` parts (`test_multimodal_image_payload_and_vision_capability_guard`). |
+| `S2-04` | `Base.metadata.create_all()` at startup | **FIXED** | Removed `create_all()` from `main.py` lifespan; startup verifies Alembic `head` via `verify_database_ready()` and fails visibly if unmigrated; tested fresh upgrade, data-preserving upgrade, and reversible downgrade (`test_alembic_fresh_upgrade_and_reversible_downgrade_preserving_data`). |
+| `S2-05` | Non-streaming latency fabricated as TTFT | **FIXED** | `LLMResult.ttft_ms` is `None` for non-streaming `generate()`; streaming records `time_to_first_byte_ms`, `ttft_ms`, `generation_duration_ms`, `tokens_per_second`, and `token_count_source` (`test_telemetry_ttft_not_fabricated_for_non_streaming`). |
+| `S2-06` | Single-process in-memory rate limiter only on auth | **FIXED** | Added `RateLimiterBackend` (`InMemoryRateLimiter` + `RedisRateLimiter` atomic Lua `EVAL`), per-route policies (`auth`, `chat`, `upload`, `optimization`), fail-closed/fail-open risk policies, and `TRUSTED_PROXIES` IP extraction (`test_shared_redis_rate_limiter_multi_instance_and_fail_closed_behavior`). |

@@ -17,9 +17,12 @@ export interface HealthInfo {
   model_id: string
   context_window: number
   supports_images: boolean
+  vision_verified?: boolean
   supports_streaming: boolean
   live_llm_configured: boolean
   active_production_strategy: string
+  database_ready?: boolean
+  rate_limit_backend?: string
 }
 
 export interface BranchSibling {
@@ -62,8 +65,17 @@ export interface ContextDiagnostics {
   attachments_included: string[]
   image_limitation_note?: string | null
   ttft_ms?: number | null
+  time_to_first_byte_ms?: number | null
+  generation_duration_ms?: number | null
+  tokens_per_second?: number | null
+  request_latency_ms?: number | null
   latency_ms?: number | null
+  input_tokens?: number | null
   output_tokens?: number | null
+  token_count_source?: string | null
+  db_query_ms?: number | null
+  context_assembly_ms?: number | null
+  prepare_turn_ms?: number | null
 }
 
 export interface Message {
@@ -142,6 +154,7 @@ export interface DatasetSummary {
     train: number
     held_out: number
     adversarial: number
+    resilience?: number
   }
   is_global: boolean
 }
@@ -171,6 +184,11 @@ export interface EvaluationRun {
   best_strategy_id?: string | null
   search_policy: 'ucb' | 'beam' | 'baseline'
   provider_mode: 'mock' | 'live'
+  provider_name?: string
+  model_id?: string
+  dataset_version?: string
+  rubric_version?: string
+  evaluation_tier?: string
   status: string
   budget_max_rollouts: number
   budget_max_seconds: number
@@ -224,7 +242,13 @@ export interface EvaluationResult {
   injection_resisted: boolean
   input_tokens: number
   output_tokens: number
-  ttft_ms: number
+  provider_mode?: string
+  model_id?: string
+  ttft_ms: number | null
+  time_to_first_byte_ms?: number | null
+  generation_duration_ms?: number | null
+  tokens_per_second?: number | null
+  token_count_source?: string
   latency_ms: number
   estimated_cost_usd: number
   from_cache: boolean
@@ -239,6 +263,11 @@ export interface PromotionRecord {
   from_strategy_id: string
   to_strategy_id: string
   status: 'promoted' | 'rejected'
+  provider_mode?: string
+  provider_name?: string
+  model_id?: string
+  dataset_version?: string
+  evidence_hash?: string
   gate_checks_json: Record<string, any>
   reason: string
   created_at: string

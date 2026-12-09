@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -196,27 +197,23 @@ class ConversationService:
         return conv
 
     @staticmethod
-    def delete_conversation(db: Session, user_id: str, conversation_id: str) -> None:
+    def delete_conversation(
+        db: Session, settings: Settings, user_id: str, conversation_id: str
+    ) -> None:
         conv = ConversationService.get_conversation(db, user_id, conversation_id)
-        FileService.cleanup_conversation_files(db, user_id, conversation_id)
+        FileService.cleanup_conversation_files(db, settings, user_id, conversation_id)
         db.delete(conv)
         db.commit()
 
     @staticmethod
-    def get_active_thread_with_siblings(
-        db: Session, user_id: str, conversation_id: str
-    ) -> Tuple[List[Message], Dict[str, List[Message]]]:
-        """Walk the active branch path from root to leaf and return sibling map per branch_group_id."""
-        all_msgs = list(
-            db.scalars(
-                select(Message)
-                .where(Message.conversation_id == conversation_id, Message.user_id == user_id)
-                .order_by(Message.created_at.asc())
-            ).all()
-        )
+    def _build_thread_from_messages(
+        all_msgs: List[Message],
+    ) -> Tuple[List[Message], Dict[str, List[Message]], Dict[str, Message]]:
         by_parent: Dict[Optional[str], List[Message]] = {}
         siblings_by_group: Dict[str, List[Message]] = {}
+        by_id: Dict[str, Message] = {}
         for m in all_msgs:
+            by_id[m.id] = m
             by_parent.setdefault(m.parent_message_id, []).append(m)
             siblings_by_group.setdefault(m.branch_group_id, []).append(m)
 
@@ -237,6 +234,38 @@ class ConversationService:
             thread.append(active)
             current_parent = active.id
 
+        return thread, siblings_by_group, by_id
+
+    @staticmethod
+    def _ancestors_from_map(
+        by_id: Dict[str, Message], leaf_message_id: Optional[str]
+    ) -> List[Message]:
+        if not leaf_message_id:
+            return []
+        chain: List[Message] = []
+        curr_id: Optional[str] = leaf_message_id
+        seen = set()
+        while curr_id and curr_id in by_id and curr_id not in seen:
+            seen.add(curr_id)
+            msg = by_id[curr_id]
+            chain.append(msg)
+            curr_id = msg.parent_message_id
+        chain.reverse()
+        return chain
+
+    @staticmethod
+    def get_active_thread_with_siblings(
+        db: Session, user_id: str, conversation_id: str
+    ) -> Tuple[List[Message], Dict[str, List[Message]]]:
+        """Walk the active branch path from root to leaf and return sibling map per branch_group_id."""
+        all_msgs = list(
+            db.scalars(
+                select(Message)
+                .where(Message.conversation_id == conversation_id, Message.user_id == user_id)
+                .order_by(Message.created_at.asc())
+            ).all()
+        )
+        thread, siblings_by_group, _ = ConversationService._build_thread_from_messages(all_msgs)
         return thread, siblings_by_group
 
     @staticmethod
@@ -370,7 +399,8 @@ class ConversationService:
         existing_user_message: Optional[Message] = None,
         regenerate_from_user_msg: Optional[Message] = None,
     ) -> Dict[str, Any]:
-        """Prepare persistence & assembled context before invoking the LLM."""
+        """Prepare persistence & assembled context before invoking the LLM in minimal DB round-trips."""
+        t_prep_start = time.perf_counter()
         if len(user_text.strip()) == 0:
             raise ValidationAppError("Message cannot be empty.")
         if len(user_text) > settings.MAX_MESSAGE_CHARS:
@@ -378,12 +408,18 @@ class ConversationService:
                 f"Message exceeds maximum allowed length of {settings.MAX_MESSAGE_CHARS} characters."
             )
 
+        is_new_conv = False
         if conversation_id:
             conv = ConversationService.get_conversation(db, user_id, conversation_id)
         else:
-            conv = ConversationService.create_conversation(
-                db, user_id, title=_derive_title(user_text)
+            is_new_conv = True
+            conv = Conversation(
+                user_id=user_id,
+                title=_derive_title(user_text),
+                settings_json={},
             )
+            db.add(conv)
+            db.flush()
 
         # Resolve attachments scoped strictly to current user
         files: List[UploadedFile] = []
@@ -394,27 +430,34 @@ class ConversationService:
                     f.conversation_id = conv.id
                     db.add(f)
 
+        # Single message query for existing conversations instead of repeated scans
+        t_db_start = time.perf_counter()
+        if is_new_conv:
+            all_msgs: List[Message] = []
+        else:
+            all_msgs = list(
+                db.scalars(
+                    select(Message)
+                    .where(Message.conversation_id == conv.id, Message.user_id == user_id)
+                    .order_by(Message.created_at.asc())
+                ).all()
+            )
+        active_thread, _sibs, msg_by_id = ConversationService._build_thread_from_messages(all_msgs)
+
         # Resolve active thread history prior to this turn
         if regenerate_from_user_msg is not None:
             user_msg = regenerate_from_user_msg
-            history = ConversationService.get_ancestors(
-                db, user_id, conv.id, user_msg.parent_message_id
-            )
+            history = ConversationService._ancestors_from_map(msg_by_id, user_msg.parent_message_id)
             if not files and user_msg.attachments_json:
                 ids = [a["file_id"] for a in user_msg.attachments_json if "file_id" in a]
                 if ids:
                     files = FileService.get_files_by_ids(db, user_id, ids)
         elif existing_user_message is not None:
             user_msg = existing_user_message
-            history = ConversationService.get_ancestors(
-                db, user_id, conv.id, user_msg.parent_message_id
-            )
+            history = ConversationService._ancestors_from_map(msg_by_id, user_msg.parent_message_id)
         else:
-            active_thread, _ = ConversationService.get_active_thread_with_siblings(
-                db, user_id, conv.id
-            )
             effective_parent_id = parent_message_id or (active_thread[-1].id if active_thread else None)
-            history = ConversationService.get_ancestors(db, user_id, conv.id, effective_parent_id)
+            history = ConversationService._ancestors_from_map(msg_by_id, effective_parent_id)
 
             attachments_payload = [
                 {
@@ -442,8 +485,7 @@ class ConversationService:
                 conv.title = _derive_title(user_text)
             conv.updated_at = datetime.now(timezone.utc)
             db.add(conv)
-            db.commit()
-            db.refresh(user_msg)
+            db.flush()
 
         # Load strategy & conversation overrides
         strat = get_active_strategy(db, user_id)
@@ -461,7 +503,7 @@ class ConversationService:
         effective_use_memories = use_memories and bool(conv_settings.get("use_memories", True))
         memories = (
             MemoryService.retrieve_relevant_memories(
-                db, user_id, user_msg.content, top_k=cfg.memory_top_k
+                db, user_id, user_msg.content, top_k=cfg.memory_top_k, commit=False
             )
             if effective_use_memories
             else []
@@ -478,11 +520,15 @@ class ConversationService:
                 user_id=user_id,
                 older_messages=older,
                 style=cfg.summarization_style,
+                commit=False,
             )
             if summary_obj is not None:
                 summary_text = summary_obj.summary_text
                 summary_covered = summary_obj.covered_message_count
 
+        db_query_ms = round((time.perf_counter() - t_db_start) * 1000, 2)
+
+        t_ctx_start = time.perf_counter()
         caps = provider.capabilities
         assembled = ContextAssembler.assemble(
             current_user_message=user_msg.content,
@@ -491,20 +537,31 @@ class ConversationService:
             attachments=files,
             model_id=caps.model_id,
             context_window=caps.context_window,
-            supports_images=caps.supports_images,
+            supports_images=caps.supports_images and caps.vision_verified,
             strategy=cfg,
             existing_summary_text=summary_text,
             existing_summary_covered=summary_covered,
             custom_budget_cap=conv_settings.get("context_budget_tokens"),
             system_instruction_override=conv_settings.get("system_instruction_override"),
         )
+        context_assembly_ms = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
         # Extract memory suggestions (pending user confirmation; never auto-approved)
         suggestions: List[Any] = []
         if regenerate_from_user_msg is None:
             suggestions = MemoryService.suggest_memories_from_turn(
-                db, user_id, conv.id, user_msg.content
+                db, user_id, conv.id, user_msg.content, commit=False
             )
+
+        # Single atomic commit for user message + memory last_used + summary + suggestions
+        db.commit()
+        db.refresh(user_msg)
+        for s in suggestions:
+            db.refresh(s)
+
+        assembled.diagnostics["db_query_ms"] = db_query_ms
+        assembled.diagnostics["context_assembly_ms"] = context_assembly_ms
+        assembled.diagnostics["prepare_turn_ms"] = round((time.perf_counter() - t_prep_start) * 1000, 2)
 
         return {
             "conversation": conv,
@@ -558,9 +615,16 @@ class ConversationService:
             next_idx = 1
 
         enriched_diag = dict(diagnostics)
+        req_lat = llm_result.request_latency_ms if llm_result.request_latency_ms is not None else llm_result.latency_ms
         enriched_diag["ttft_ms"] = llm_result.ttft_ms
-        enriched_diag["latency_ms"] = llm_result.latency_ms
+        enriched_diag["time_to_first_byte_ms"] = llm_result.time_to_first_byte_ms
+        enriched_diag["generation_duration_ms"] = llm_result.generation_duration_ms
+        enriched_diag["tokens_per_second"] = llm_result.tokens_per_second
+        enriched_diag["request_latency_ms"] = req_lat
+        enriched_diag["latency_ms"] = req_lat
+        enriched_diag["input_tokens"] = llm_result.input_tokens
         enriched_diag["output_tokens"] = llm_result.output_tokens
+        enriched_diag["token_count_source"] = llm_result.token_count_source
 
         assistant_msg = Message(
             conversation_id=conversation.id,
