@@ -90,6 +90,14 @@ class Settings(BaseSettings):
     OPT_DEFAULT_MAX_SECONDS: int = 90
     OPT_MIN_QUALITY_THRESHOLD: float = 0.70
 
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        trimmed = value.strip()
+        if trimmed.startswith("postgres://"):
+            return "postgresql://" + trimmed[len("postgres://") :]
+        return trimmed
+
     @field_validator("COOKIE_SAMESITE")
     @classmethod
     def validate_samesite(cls, value: str) -> str:
@@ -109,7 +117,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     @property
     def trusted_proxies_list(self) -> List[str]:

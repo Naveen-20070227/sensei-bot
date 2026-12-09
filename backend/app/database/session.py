@@ -21,11 +21,19 @@ class Base(DeclarativeBase):
     """Declarative base for all Sensei Bot SQLAlchemy models."""
 
 
+def _normalize_db_url(database_url: str) -> str:
+    trimmed = database_url.strip()
+    if trimmed.startswith("postgres://"):
+        return "postgresql://" + trimmed[len("postgres://") :]
+    return trimmed
+
+
 def create_db_engine(database_url: str, settings: Optional[Settings] = None) -> Engine:
     """Create a SQLAlchemy engine with SQLite WAL/FK pragmas or PostgreSQL connection pooling."""
-    if database_url.startswith("sqlite"):
+    normalized_url = _normalize_db_url(database_url)
+    if normalized_url.startswith("sqlite"):
         engine = create_engine(
-            database_url,
+            normalized_url,
             connect_args={"check_same_thread": False, "timeout": 15},
             future=True,
         )
@@ -45,9 +53,10 @@ def create_db_engine(database_url: str, settings: Optional[Settings] = None) -> 
     max_overflow = settings.DB_MAX_OVERFLOW if settings else 20
     pool_timeout = settings.DB_POOL_TIMEOUT_SECONDS if settings else 30
     return create_engine(
-        database_url,
+        normalized_url,
         future=True,
         pool_pre_ping=True,
+        pool_recycle=280,
         pool_size=pool_size,
         max_overflow=max_overflow,
         pool_timeout=pool_timeout,
@@ -63,7 +72,7 @@ def _alembic_config(database_url: str) -> AlembicConfig:
     ini_path = BACKEND_ROOT / "alembic.ini"
     cfg = AlembicConfig(str(ini_path))
     cfg.set_main_option("script_location", str(BACKEND_ROOT / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", database_url)
+    cfg.set_main_option("sqlalchemy.url", _normalize_db_url(database_url).replace("%", "%%"))
     cfg.attributes["skip_settings_url"] = True
     return cfg
 

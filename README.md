@@ -150,13 +150,15 @@ sensei-bot/
 │   ├── package-lock.json
 │   ├── tailwind.config.js
 │   ├── tsconfig.json
+│   ├── vercel.json                   # Vercel SPA fallback rewrites
 │   └── vite.config.ts
 ├── docs/
 │   ├── API.md                        # REST & SSE endpoint reference
 │   ├── ARCHITECTURE.md               # Architecture, scaling & migration/rollback guide
 │   └── VERIFICATION_REPORT.md        # Test, benchmark & acceptance evidence summary
 ├── .env.example
-└── .gitignore
+├── .gitignore
+└── render.yaml                       # Render Web Service blueprint (FastAPI + Alembic)
 ```
 
 > **Note:** Standalone evaluation scripts/datasets and automated test suites (`evaluation/`, `backend/tests/`, `frontend/tests/`) are excluded from the main source repository via `.gitignore`.
@@ -225,12 +227,44 @@ npm run build    # TypeScript check + production bundle in frontend/dist/
 
 ## Production Deployment & Operations
 
+### Cloud Stack: Render (Backend) + Vercel (Frontend) + Neon DB (PostgreSQL)
+
+This repository includes [`render.yaml`](render.yaml) and [`frontend/vercel.json`](frontend/vercel.json) pre-configured for split cloud hosting:
+
+1. **Neon DB (PostgreSQL):**
+   - Create a Neon project/database and copy the **Pooled connection string** (`postgresql://...?sslmode=require`).
+   - `postgres://` prefixes and URL-encoded passwords containing `%` are handled cleanly by `Settings`, SQLAlchemy (`psycopg2-binary` + `pool_pre_ping=True` + `pool_recycle=280`), and Alembic.
+
+2. **Render (FastAPI Backend):**
+   - Connect this repository on Render (either via Blueprint using [`render.yaml`](render.yaml) or manually as a Python Web Service with **Root Directory** `backend`).
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `python -m alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path:** `/api/health/ready`
+   - Set these Environment Variables on Render:
+     - `ENVIRONMENT=production`
+     - `DATABASE_URL=<your-neon-pooled-postgresql-url>`
+     - `JWT_SECRET=<random-secret-32+-chars>` (auto-generated via `render.yaml`)
+     - `COOKIE_SECURE=true`
+     - `COOKIE_SAMESITE=none` *(required when frontend is on `*.vercel.app` and API is on `*.onrender.com`; use `lax` if both share the same root custom domain)*
+     - `CORS_ALLOWED_ORIGINS=https://<your-project>.vercel.app`
+     - `TRUSTED_PROXIES=10.0.0.0/8,100.64.0.0/10,127.0.0.1,::1`
+     - `LLM_PROVIDER_MODE=live` and `NVIDIA_API_KEY=<your-openrouter-api-key>`
+     - *(Optional multi-instance scaling)* `RATE_LIMIT_BACKEND=redis` and `REDIS_URL=<your-redis-url>`
+
+3. **Vercel (React + Vite Frontend):**
+   - Import the repository on Vercel and set **Root Directory** to `frontend` (Vite preset is auto-detected; [`frontend/vercel.json`](frontend/vercel.json) handles SPA route fallbacks).
+   - Set **Environment Variable:** `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` *(no trailing slash)*.
+   - Deploy, then confirm your exact Vercel URL matches `CORS_ALLOWED_ORIGINS` on Render.
+   - **Important browser note:** Because `*.vercel.app` and `*.onrender.com` are cross-site origins, `SameSite=None; Secure` cookies require third-party cookies to be allowed by the browser (Safari/Incognito often block third-party cookies). For strict cross-browser cookie compatibility in production, attach custom subdomains on the same root domain (e.g. `app.yourdomain.com` on Vercel + `api.yourdomain.com` on Render) and set `COOKIE_SAMESITE=lax`.
+
+### General Self-Hosted / Multi-Worker Operations
+
 1. **Environment Hardening:**
    - Set `ENVIRONMENT=production`, `COOKIE_SECURE=true`, and a `>= 32`-char `JWT_SECRET` (validated on startup).
    - Configure `CORS_ALLOWED_ORIGINS` and `TRUSTED_PROXIES` for your reverse proxy / load balancer.
    - Optionally enforce `JWT_ISSUER` and `JWT_AUDIENCE`.
 2. **PostgreSQL & Redis:**
-   - Set `DATABASE_URL=postgresql+psycopg2://user:pass@host:5432/sensei_bot` (`psycopg2-binary` included) and tune `DB_POOL_SIZE` / `DB_MAX_OVERFLOW`.
+   - Set `DATABASE_URL=postgresql://user:pass@host:5432/sensei_bot?sslmode=require` (`psycopg2-binary` included) and tune `DB_POOL_SIZE` / `DB_MAX_OVERFLOW`.
    - Set `RATE_LIMIT_BACKEND=redis` and `REDIS_URL=redis://:pass@host:6379/0`.
 3. **Workers & Health Probes:**
    - Run multiple workers behind TLS termination: `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4`.

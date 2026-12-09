@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: sensei-bot-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health/ready
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_NAME
+        value: Sensei Bot
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "10"
+      - key: DB_POOL_TIMEOUT_SECONDS
+        value: "30"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: HS256
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: TRUSTED_PROXIES
+        value: 10.0.0.0/8,100.64.0.0/10,127.0.0.1,::1
+      - key: RATE_LIMIT_BACKEND
+        value: memory
+      - key: LLM_PROVIDER_MODE
+        value: live
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_API_BASE_URL
+        value: https://openrouter.ai/api/v1
+      - key: NEMOTRON_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b:free
+      - key: NEMOTRON_SUPPORTS_IMAGES
+        value: "false"

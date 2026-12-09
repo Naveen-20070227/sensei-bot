@@ -43,8 +43,20 @@ def _set_auth_cookies(response: Response, token: str, csrf_token: str, settings:
 
 
 def _clear_auth_cookies(response: Response, settings: Settings) -> None:
-    response.delete_cookie(key=settings.COOKIE_NAME, path="/")
-    response.delete_cookie(key=settings.CSRF_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        key=settings.COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
+    )
+    response.delete_cookie(
+        key=settings.CSRF_COOKIE_NAME,
+        path="/",
+        httponly=False,
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
+    )
 
 
 @router.post(
